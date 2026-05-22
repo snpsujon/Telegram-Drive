@@ -1,0 +1,60 @@
+# Local development services for v2.
+# API can use remote DATABASE_URL from v2/.env instead of this Postgres.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tgdrive-v2-postgres
+    restart: unless-stopped
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: tgdrive
+      POSTGRES_PASSWORD: tgdrive
+      POSTGRES_DB: telegram_drive_v2
+    volumes:
+      - tgdrive_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tgdrive -d telegram_drive_v2"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: tgdrive-v2-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - tgdrive_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    container_name: tgdrive-v2-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - tgdrive_minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  tgdrive_pg_data:
+  tgdrive_redis_data:
+  tgdrive_minio_data:

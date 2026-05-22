@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+:root {
+  --background: #0f1419;
+  --foreground: #e7e9ea;
+  --accent: #2aabee;
+  --muted: #8b98a5;
+  --card: #1a2332;
+  --border: #2f3b4a;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family:
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+/* DOCX preview (mammoth HTML) */
+.document-html h1,
+.document-html h2,
+.document-html h3 {
+  font-weight: 700;
+  margin: 1em 0 0.5em;
+}
+.document-html p {
+  margin: 0.5em 0;
+}
+.document-html ul,
+.document-html ol {
+  margin: 0.5em 0;
+  padding-left: 1.5em;
+}
+.document-html table {
+  border-collapse: collapse;
+  margin: 0.75em 0;
+}
+.document-html td,
+.document-html th {
+  border: 1px solid #ccc;
+  padding: 0.35em 0.6em;
+}

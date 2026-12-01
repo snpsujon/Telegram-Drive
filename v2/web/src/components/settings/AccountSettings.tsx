@@ -1,7 +1,7 @@
 "use client";
 
-import { FormEvent, useState, type ReactNode } from "react";
-import { changeAccountPassword } from "@/lib/api";
+import { FormEvent, useEffect, useState, type ReactNode } from "react";
+import { changeAccountPassword, fetchUsage, listSessions, revokeSession, type UsageSummary, type UserSession } from "@/lib/api";
 import { SubscriptionPlans } from "@/components/settings/SubscriptionPlans";
 import type { AuthUser } from "@/lib/auth";
 
@@ -37,6 +37,20 @@ export function AccountSettings({ user, readOnly = false }: Props) {
   const [pwdMsg, setPwdMsg] = useState<string | null>(null);
   const [pwdErr, setPwdErr] = useState<string | null>(null);
   const [pwdLoading, setPwdLoading] = useState(false);
+  const [usage, setUsage] = useState<UsageSummary | null>(null);
+  const [sessions, setSessions] = useState<UserSession[]>([]);
+
+  useEffect(() => {
+    if (readOnly) return;
+    fetchUsage().then(setUsage).catch(() => {});
+    listSessions().then(setSessions).catch(() => {});
+  }, [readOnly]);
+
+  function fmtBytes(n: number) {
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
 
   async function handlePasswordSubmit(e: FormEvent) {
     e.preventDefault();
@@ -68,6 +82,44 @@ export function AccountSettings({ user, readOnly = false }: Props) {
       >
         <SubscriptionPlans user={user} readOnly={readOnly} />
       </SettingsSection>
+
+      {!readOnly && usage && (
+        <SettingsSection title="Usage this month" description={`Billing period: ${usage.usage_month || "current"}`}>
+          <ul className="space-y-2 text-sm">
+            <li>Uploaded: {fmtBytes(usage.bytes_uploaded_month)}</li>
+            <li>Downloaded: {fmtBytes(usage.bytes_downloaded_month)}</li>
+            <li>
+              Bandwidth cap:{" "}
+              {usage.max_bandwidth_gb_month <= 0 ? "Unlimited" : `${usage.max_bandwidth_gb_month} GB`} · TG
+              accounts: {usage.max_telegram_accounts}
+            </li>
+          </ul>
+        </SettingsSection>
+      )}
+
+      {!readOnly && sessions.length > 0 && (
+        <SettingsSection title="Active sessions" description="Sign out devices you do not recognize.">
+          <ul className="space-y-2 text-sm">
+            {sessions.map((s) => (
+              <li key={s.id} className="flex items-center justify-between gap-2 rounded border border-[var(--border)] px-3 py-2">
+                <span className="truncate text-[var(--muted)]">
+                  {s.user_agent || "Unknown device"} · {s.ip_address || "—"}
+                </span>
+                <button
+                  type="button"
+                  className="shrink-0 text-xs text-red-400"
+                  onClick={async () => {
+                    await revokeSession(s.id);
+                    setSessions(await listSessions());
+                  }}
+                >
+                  Revoke
+                </button>
+              </li>
+            ))}
+          </ul>
+        </SettingsSection>
+      )}
 
       <SettingsSection
         title="Password"

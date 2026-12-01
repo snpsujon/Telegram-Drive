@@ -1,0 +1,13 @@
+{
+  "identifier": "android-capability",
+  "platforms": ["android"],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "deep-link:default",
+    "store:default",
+    "dialog:default",
+    "process:default",
+    "shell:allow-open"
+  ]
+}

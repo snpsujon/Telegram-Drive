@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { TelegramApiCredentialsNote } from "@/components/TelegramApiCredentialsNote";
 import { TelegramLinkWizard } from "@/components/TelegramLinkWizard";
 import {
   createTelegramAccount,
@@ -134,18 +135,7 @@ export function TelegramAccountsSection({ onBrowse, browseAccountId }: Props = {
           onSubmit={handleCreate}
           className="mb-6 rounded-xl border border-[var(--border)] bg-[var(--card)] p-6"
         >
-          <p className="mb-4 text-sm text-[var(--muted)]">
-            Get credentials from{" "}
-            <a
-              href="https://my.telegram.org/apps"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[var(--accent)] hover:underline"
-            >
-              my.telegram.org
-            </a>
-            . After saving, use <strong>Link Telegram</strong> to connect.
-          </p>
+          <TelegramApiCredentialsNote />
 
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block text-sm sm:col-span-2">

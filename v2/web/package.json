@@ -11,13 +11,16 @@
     "lint": "next lint"
   },
   "dependencies": {
+    "@tgdrive/client": "file:../packages/client",
+    "@tgdrive/ui": "file:../packages/ui",
     "@tanstack/react-virtual": "^3.13.25",
     "lucide-react": "^1.16.0",
     "mammoth": "^1.12.0",
     "next": "^15.1.0",
     "pdfjs-dist": "^4.10.38",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "sweetalert2": "^11.26.24"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.18",

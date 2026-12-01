@@ -1,0 +1,9 @@
+# Local development: expose API/web on all interfaces (no prod overlay needed).
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+services:
+  api:
+    ports:
+      - "${API_PORT:-8080}:8080"
+  web:
+    ports:
+      - "${WEB_PORT:-3000}:3000"

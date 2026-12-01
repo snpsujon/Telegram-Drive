@@ -1,0 +1,108 @@
+# Telegram Drive v2 — single-file production stack
+#
+# Prerequisites:
+#   cp .env.clean.example .env
+#   # Edit .env (secrets, DATABASE_URL, public URLs)
+#
+# First deploy / after URL changes:
+#   docker compose -f docker-compose.clean.yml build --no-cache
+#   docker compose -f docker-compose.clean.yml up -d
+#
+# Updates (code only):
+#   docker compose -f docker-compose.clean.yml up -d --build
+#
+# Nginx (example upstreams):
+#   tg-drive.snpsujon.me  → 127.0.0.1:${HOST_WEB_PORT:-9050}
+#   tgapi.snpsujon.me     → 127.0.0.1:${HOST_API_PORT:-9060}
+
+name: telegram-drive-v2
+
+services:
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    image: telegram-drive-v2-api:latest
+    container_name: tgdrive-v2-api
+    restart: unless-stopped
+    ports:
+      - "${HOST_API_PORT:-9060}:8080"
+    env_file:
+      - .env
+    environment:
+      API_HOST: 0.0.0.0
+      API_PORT: "8080"
+      REDIS_URL: redis://redis:6379
+      SITE_ASSETS_DIR: /app/data/site-assets
+      APP_DOWNLOADS_DIR: /app/data/app-downloads
+      # DATABASE_URL, secrets, URLs come from .env via env_file
+    volumes:
+      - api_site_assets:/app/data/site-assets
+      - api_app_downloads:/app/data/app-downloads
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    networks:
+      - tgnet
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
+        NEXT_PUBLIC_ADMIN_API_KEY: ${NEXT_PUBLIC_ADMIN_API_KEY:-}
+    image: telegram-drive-v2-web:latest
+    container_name: tgdrive-v2-web
+    restart: unless-stopped
+    ports:
+      - "${HOST_WEB_PORT:-9050}:3000"
+    env_file:
+      - .env
+    environment:
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+      # Runtime URL for browser (injected via RuntimeConfigScript — no rebuild needed to change)
+      API_PUBLIC_URL: ${API_PUBLIC_URL}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    networks:
+      - tgnet
+
+  redis:
+    image: redis:7-alpine
+    container_name: tgdrive-v2-redis
+    restart: unless-stopped
+    # Not published to host — only api/web use it on tgnet
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - tgnet
+
+volumes:
+  redis_data:
+  api_site_assets:
+  api_app_downloads:
+
+networks:
+  tgnet:
+    driver: bridge

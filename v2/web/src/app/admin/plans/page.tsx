@@ -8,6 +8,7 @@ import {
   updateAdminPlan,
   type SubscriptionPlan,
 } from "@/lib/admin-api";
+import { AdminSwitch } from "@/components/admin/AdminSwitch";
 
 const emptyDraft = (): Omit<SubscriptionPlan, "slug"> & { slug: string } => ({
   slug: "",
@@ -226,32 +227,23 @@ export default function AdminPlansPage() {
                 className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2"
               />
             </label>
-            <label className="flex items-center gap-4 text-sm sm:col-span-2">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={draft.enabled}
-                  onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })}
-                />
-                Enabled
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={draft.highlighted}
-                  onChange={(e) => setDraft({ ...draft, highlighted: e.target.checked })}
-                />
-                Highlighted
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={draft.is_default}
-                  onChange={(e) => setDraft({ ...draft, is_default: e.target.checked })}
-                />
-                Default for new users
-              </label>
-            </label>
+            <div className="flex flex-wrap items-center gap-6 text-sm sm:col-span-2">
+              <AdminSwitch
+                checked={draft.enabled}
+                onCheckedChange={(enabled) => setDraft({ ...draft, enabled })}
+                label="Enabled"
+              />
+              <AdminSwitch
+                checked={draft.highlighted}
+                onCheckedChange={(highlighted) => setDraft({ ...draft, highlighted })}
+                label="Highlighted"
+              />
+              <AdminSwitch
+                checked={draft.is_default}
+                onCheckedChange={(is_default) => setDraft({ ...draft, is_default })}
+                label="Default for new users"
+              />
+            </div>
             <label className="block text-sm sm:col-span-2">
               <span className="text-[var(--muted)]">Features (one per line)</span>
               <textarea

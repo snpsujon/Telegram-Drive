@@ -1,0 +1,17 @@
+export {
+  fileExtension,
+  getDocumentViewKind,
+  isAudioFile,
+  isDocxFile,
+  isHtmlFile,
+  isImageFile,
+  isLegacyOfficeFile,
+  isMediaFile,
+  isPdfFile,
+  isPreviewableFile,
+  isSpreadsheetFile,
+  isTextFile,
+  isVideoFile,
+  isViewableDocument,
+  type DocumentViewKind,
+} from "@tgdrive/ui/file-types";

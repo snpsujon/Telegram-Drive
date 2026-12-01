@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Cloud,
   FolderTree,
@@ -17,10 +17,9 @@ import { fetchMe } from "@/lib/api";
 import type { AuthUser } from "@/lib/auth";
 import { isLoggedIn } from "@/lib/auth";
 import { BRAND, MarketingHeader } from "@/components/marketing/MarketingHeader";
+import { DownloadSection } from "@/components/marketing/DownloadSection";
 import { PricingCards } from "@/components/marketing/PricingCards";
-
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ?? "http://localhost:8080";
+import type { PublicSiteConfig } from "@/lib/site-config";
 
 const TAGLINE = "Telegram storage that feels like a real drive.";
 
@@ -69,30 +68,25 @@ const steps = [
   { n: "03", title: "Browse & manage", body: "Open channels as drives—upload, organize, preview, and download from the web." },
 ];
 
-export function LandingPage() {
+type Props = {
+  downloadInitial?: Pick<PublicSiteConfig, "downloads_section_enabled" | "downloads">;
+  /** Server-rendered footer slot (keeps markup inside this tree for hydration). */
+  children?: React.ReactNode;
+};
+
+export function LandingPage({ downloadInitial, children }: Props) {
   const [loggedIn, setLoggedIn] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [apiOk, setApiOk] = useState<boolean | null>(null);
-
-  const checkApi = useCallback(async () => {
-    try {
-      const res = await fetch(`${API_URL}/health`, { cache: "no-store" });
-      setApiOk(res.ok);
-    } catch {
-      setApiOk(false);
-    }
-  }, []);
 
   useEffect(() => {
     const authed = isLoggedIn();
     setLoggedIn(authed);
-    checkApi();
     if (authed) {
       fetchMe()
         .then(setUser)
         .catch(() => setUser(null));
     }
-  }, [checkApi]);
+  }, []);
 
   return (
     <div className="relative min-h-screen overflow-hidden">
@@ -112,7 +106,13 @@ export function LandingPage() {
         />
       </div>
 
-      <MarketingHeader loggedIn={loggedIn} />
+      <MarketingHeader
+        loggedIn={loggedIn}
+        showDownloads={
+          !!downloadInitial?.downloads_section_enabled &&
+          (downloadInitial.downloads?.length ?? 0) > 0
+        }
+      />
 
       <section className="mx-auto max-w-6xl px-6 pb-20 pt-16 md:pt-24">
         <div className="grid items-center gap-14 lg:grid-cols-2 lg:gap-10">
@@ -234,6 +234,8 @@ export function LandingPage() {
         </div>
       </section>
 
+      <DownloadSection initial={downloadInitial} />
+
       <section id="pricing" className="border-t border-[var(--border)]/60 py-20">
         <div className="mx-auto max-w-6xl px-6">
           <div className="mx-auto max-w-2xl text-center">
@@ -283,42 +285,7 @@ export function LandingPage() {
         </div>
       </section>
 
-      <footer className="border-t border-[var(--border)] py-8">
-        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-6 text-sm text-[var(--muted)] sm:flex-row">
-          <p>
-            © {new Date().getFullYear()} {BRAND} · Telegram Drive v2
-          </p>
-          <div className="flex items-center gap-3">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs ${
-                apiOk === true
-                  ? "border-emerald-500/30 text-emerald-400"
-                  : apiOk === false
-                    ? "border-red-500/30 text-red-400"
-                    : "border-[var(--border)]"
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  apiOk === true ? "bg-emerald-400" : apiOk === false ? "bg-red-400" : "bg-[var(--muted)]"
-                }`}
-              />
-              API {apiOk === true ? "online" : apiOk === false ? "offline" : "…"}
-            </span>
-            <Link href="/pricing" className="hover:text-[var(--accent)]">
-              Pricing
-            </Link>
-            <Link href="/login" className="hover:text-[var(--accent)]">
-              Sign in
-            </Link>
-            {loggedIn && (
-              <Link href="/settings" className="hover:text-[var(--accent)]">
-                Settings
-              </Link>
-            )}
-          </div>
-        </div>
-      </footer>
+      {children}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { AdminSwitch } from "@/components/admin/AdminSwitch";
 import {
   clearGatewayConfig,
   fetchGatewayConfig,
@@ -88,14 +89,13 @@ export function GatewayConfigPanel({ gateway, onSaved }: Props) {
       </p>
       {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
 
-      <label className="mt-3 flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
+      <div className="mt-3">
+        <AdminSwitch
           checked={sandbox}
-          onChange={(e) => setSandbox(e.target.checked)}
+          onCheckedChange={setSandbox}
+          label="Sandbox / test mode"
         />
-        Sandbox / test mode
-      </label>
+      </div>
 
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         {config.fields.map((f) => (

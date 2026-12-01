@@ -1,8 +1,44 @@
+# Secrets
 .env
+# .env.prod
 .env.local
+.deploy.config
 .env.*.local
+!.env.example
+!.env.docker.example
+
+# Node / Next.js
 node_modules/
+web/node_modules/
+web/.next/
+web/out/
 scripts/node_modules/
 dist/
-.next/
 *.log
+npm-debug.log*
+
+# Go
+api/server
+api/*.exe
+api/*.test
+*.exe
+*.test
+*.out
+
+# Runtime data
+data/
+api/data/
+
+# Docker volumes (local)
+*.volume
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+coverage/
+.tmp/

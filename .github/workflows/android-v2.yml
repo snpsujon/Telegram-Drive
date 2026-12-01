@@ -1,0 +1,282 @@
+name: Android v2 build
+
+on:
+  workflow_dispatch:
+    inputs:
+      vite_api_url:
+        description: VITE_API_URL baked into the frontend build
+        required: false
+        default: https://api.yourdomain.com
+      vite_web_url:
+        description: VITE_WEB_URL (privacy / OAuth fallback)
+        required: false
+        default: https://app.yourdomain.com
+  push:
+    tags:
+      - "v2-android-v*"
+
+concurrency:
+  group: android-v2-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: "27.0.12077973"
+  ANDROID_API_LEVEL: "36"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: v2/desktop
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Require signing secrets for release tags
+        if: startsWith(github.ref, 'refs/tags/v2-android-v')
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=""
+          [ -z "$KEYSTORE_B64" ] && missing="$missing ANDROID_KEYSTORE_BASE64"
+          [ -z "$KEYSTORE_PW" ] && missing="$missing ANDROID_KEYSTORE_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && missing="$missing ANDROID_KEY_ALIAS"
+          [ -z "$KEY_PW" ] && missing="$missing ANDROID_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::Tag builds require signed AAB. Configure secrets:$missing"
+            echo "See v2/desktop/ANDROID_SIGNING.md"
+            exit 1
+          fi
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: v2/desktop/package-lock.json
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+          cache-dependency-path: |
+            v2/desktop/src-tauri/gen/android/**/*.gradle*
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager \
+            "platforms;android-${{ env.ANDROID_API_LEVEL }}" \
+            "build-tools;36.0.0" \
+            "ndk;${{ env.NDK_VERSION }}"
+
+      - name: Set NDK_HOME
+        run: echo "NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}" >> "$GITHUB_ENV"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: >-
+            aarch64-linux-android,
+            armv7-linux-androideabi,
+            i686-linux-android,
+            x86_64-linux-android
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: v2/desktop/src-tauri -> target
+
+      - name: Write build env
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            API_URL="${{ github.event.inputs.vite_api_url }}"
+            WEB_URL="${{ github.event.inputs.vite_web_url }}"
+          else
+            API_URL="${{ vars.ANDROID_VITE_API_URL }}"
+            WEB_URL="${{ vars.ANDROID_VITE_WEB_URL }}"
+          fi
+          if [ -z "$API_URL" ]; then
+            API_URL="https://api.yourdomain.com"
+          fi
+          if [ -z "$WEB_URL" ]; then
+            WEB_URL="https://app.yourdomain.com"
+          fi
+          {
+            echo "VITE_API_URL=$API_URL"
+            echo "VITE_WEB_URL=$WEB_URL"
+            echo "VITE_ALLOW_API_URL_OVERRIDE=false"
+          } > .env
+          echo "Using VITE_API_URL=$API_URL VITE_WEB_URL=$WEB_URL"
+
+      - name: Setup Android signing
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        working-directory: v2/desktop/src-tauri/gen/android
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "keyAlias=${ANDROID_KEY_ALIAS}" > keystore.properties
+          echo "password=${ANDROID_KEY_PASSWORD}" >> keystore.properties
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
+          echo "storeFile=$RUNNER_TEMP/keystore.jks" >> keystore.properties
+          echo "storePassword=${ANDROID_KEYSTORE_PASSWORD}" >> keystore.properties
+          echo "Android release signing configured (alias=${ANDROID_KEY_ALIAS})"
+
+      - name: Setup Firebase Cloud Messaging
+        if: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 != '' }}
+        working-directory: v2/desktop/src-tauri/gen/android/app
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > google-services.json
+          echo "Firebase Android configuration installed"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Android (signed AAB + APK)
+        run: npm run tauri:android:build:release
+        env:
+          CI: true
+          NDK_HOME: ${{ env.NDK_HOME }}
+
+      - name: Verify release signing
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        working-directory: v2/desktop/src-tauri/gen/android/app/build/outputs
+        run: |
+          AAB=$(find . -path '*/bundle/release/*.aab' | head -1)
+          if [ -z "$AAB" ]; then
+            echo "::error::No release AAB found"
+            exit 1
+          fi
+          jarsigner -verify -verbose -certs "$AAB" | tail -20
+          echo "Verified: $AAB"
+
+      - name: List build outputs
+        if: always()
+        working-directory: v2/desktop/src-tauri/gen/android/app/build/outputs
+        run: find . -type f \( -name '*.apk' -o -name '*.aab' \) | sort || true
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: telegram-drive-android-v2-${{ github.event_name == 'workflow_dispatch' && 'manual' || github.ref_name }}
+          if-no-files-found: error
+          path: |
+            v2/desktop/src-tauri/gen/android/app/build/outputs/**/release/*.apk
+            v2/desktop/src-tauri/gen/android/app/build/outputs/**/bundle/release/*.aab
+            v2/desktop/src-tauri/gen/android/app/build/outputs/**/*.apk
+            v2/desktop/src-tauri/gen/android/app/build/outputs/**/*.aab
+
+  create-release:
+    if: startsWith(github.ref, 'refs/tags/v2-android-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Android artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: telegram-drive-android-v2-${{ github.ref_name }}
+          path: android-dist
+
+      - name: Parse version from tag
+        id: version
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#v2-android-v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Create draft release
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const tag = '${{ steps.version.outputs.tag }}';
+            const version = '${{ steps.version.outputs.version }}';
+            const prerelease = /beta|alpha|rc/i.test(version);
+            const { data: release } = await github.rest.repos.createRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              tag_name: tag,
+              name: `Telegram Drive Android v${version}`,
+              body: [
+                'Signed Android v2 build (Tauri).',
+                '',
+                '## Install',
+                '| Artifact | Use |',
+                '|----------|-----|',
+                '| `*.aab` | Upload to **Google Play Console** (internal / production) |',
+                '| `*.apk` | Sideload on a device for quick smoke tests |',
+                '',
+                '## Play Console',
+                '1. Create app → package `com.telegramdrive.app`',
+                '2. **Release** → **Testing** → **Internal testing** → upload the `.aab`',
+                '3. Add testers (email list or Google Group)',
+                '4. **Policy** → Privacy policy URL: `https://<your-web-domain>/privacy`',
+                '5. Complete **Data safety** and **Content rating** questionnaires',
+                '',
+                'Full checklist: [v2/desktop/ANDROID.md](https://github.com/' + context.repo.owner + '/' + context.repo.repo + '/blob/main/v2/desktop/ANDROID.md#google-play-console-a42).',
+                '',
+                '**Updates:** Google Play only — no Tauri in-app updater on Android.',
+              ].join('\n'),
+              draft: true,
+              prerelease,
+            });
+
+            function walk(dir) {
+              const out = [];
+              if (!fs.existsSync(dir)) return out;
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const p = path.join(dir, entry.name);
+                if (entry.isDirectory()) out.push(...walk(p));
+                else out.push(p);
+              }
+              return out;
+            }
+
+            const files = walk('android-dist').filter((f) => /\.(apk|aab)$/i.test(f));
+            if (!files.length) {
+              core.setFailed('No APK/AAB files in artifact');
+              return;
+            }
+            const aab = files.filter((f) => f.endsWith('.aab'));
+            if (!aab.length) {
+              core.setFailed('No signed AAB in artifact — tag builds require ANDROID_KEYSTORE_* secrets');
+              return;
+            }
+            for (const filePath of files) {
+              const name = path.basename(filePath);
+              const data = fs.readFileSync(filePath);
+              await github.rest.repos.uploadReleaseAsset({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                release_id: release.id,
+                name,
+                data,
+                headers: { 'content-type': 'application/octet-stream' },
+              });
+              core.notice(`Uploaded ${name}`);
+            }

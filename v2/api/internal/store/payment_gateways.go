@@ -7,6 +7,8 @@ import (
 
 	"telegram-drive/v2/api/internal/crypto"
 	"telegram-drive/v2/api/internal/payment"
+
+	"github.com/google/uuid"
 )
 
 type PaymentGateway struct {
@@ -235,6 +237,7 @@ type PaymentCheckout struct {
 	ExternalID  string
 	Status      string
 	CheckoutURL string
+	TranID      string
 }
 
 type PaymentCheckoutRow struct {
@@ -280,8 +283,24 @@ func (r *PaymentGatewayRepository) ListCheckouts(ctx context.Context, limit int)
 
 func (r *PaymentGatewayRepository) CreateCheckout(ctx context.Context, c PaymentCheckout) error {
 	_, err := r.db.pool.Exec(ctx, `
-		INSERT INTO payment_checkouts (id, user_id, gateway_id, plan, amount_cents, currency, external_id, status, checkout_url)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		c.ID, c.UserID, c.GatewayID, c.Plan, c.AmountCents, c.Currency, c.ExternalID, c.Status, c.CheckoutURL)
+		INSERT INTO payment_checkouts (id, user_id, gateway_id, plan, amount_cents, currency, external_id, status, checkout_url, tran_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		c.ID, c.UserID, c.GatewayID, c.Plan, c.AmountCents, c.Currency, c.ExternalID, c.Status, c.CheckoutURL, c.TranID)
+	return err
+}
+
+func (r *PaymentGatewayRepository) CompleteCheckout(ctx context.Context, externalID, tranID string) (userID uuid.UUID, plan string, err error) {
+	err = r.db.pool.QueryRow(ctx, `
+		UPDATE payment_checkouts SET status = 'paid'
+		WHERE status = 'pending' AND (external_id = $1 OR tran_id = $2)
+		RETURNING user_id, plan
+	`, externalID, tranID).Scan(&userID, &plan)
+	return userID, plan, err
+}
+
+func (r *PaymentGatewayRepository) MarkCheckoutFailed(ctx context.Context, externalID string) error {
+	_, err := r.db.pool.Exec(ctx, `
+		UPDATE payment_checkouts SET status = 'failed' WHERE external_id = $1 AND status = 'pending'
+	`, externalID)
 	return err
 }

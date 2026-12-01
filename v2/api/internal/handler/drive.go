@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
+	"telegram-drive/v2/api/internal/billing"
 	"telegram-drive/v2/api/internal/middleware"
+	"telegram-drive/v2/api/internal/push"
 	"telegram-drive/v2/api/internal/store"
 	"telegram-drive/v2/api/internal/telegram"
 	"telegram-drive/v2/api/internal/transfer"
@@ -16,12 +19,30 @@ import (
 )
 
 type DriveHandler struct {
-	drive *telegram.DriveService
-	hub   *transfer.Hub
+	drive     *telegram.DriveService
+	hub       *transfer.Hub
+	users     *store.UserRepository
+	activity  *store.ActivityRepository
+	billing   *billing.Service
+	shares    *store.ShareLinkRepository
+	push      *push.Service
+	webAppURL string
 }
 
-func NewDriveHandler(drive *telegram.DriveService, hub *transfer.Hub) *DriveHandler {
-	return &DriveHandler{drive: drive, hub: hub}
+func NewDriveHandler(
+	drive *telegram.DriveService,
+	hub *transfer.Hub,
+	users *store.UserRepository,
+	activity *store.ActivityRepository,
+	billingSvc *billing.Service,
+	shares *store.ShareLinkRepository,
+	pushSvc *push.Service,
+	webAppURL string,
+) *DriveHandler {
+	return &DriveHandler{
+		drive: drive, hub: hub, users: users, activity: activity, billing: billingSvc,
+		shares: shares, push: pushSvc, webAppURL: webAppURL,
+	}
 }
 
 func (h *DriveHandler) ListFolders(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +87,23 @@ func (h *DriveHandler) CreateFolder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, folder)
 }
 
+func (h *DriveHandler) DeleteFolder(w http.ResponseWriter, r *http.Request) {
+	userID, accountID, ok := h.parseAccount(w, r)
+	if !ok {
+		return
+	}
+	folderID, err := strconv.ParseInt(chi.URLParam(r, "folderId"), 10, 64)
+	if err != nil || folderID <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid folder id")
+		return
+	}
+	if err := h.drive.DeleteFolder(r.Context(), userID, accountID, folderID); err != nil {
+		h.writeDriveError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *DriveHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
 	userID, accountID, ok := h.parseAccount(w, r)
 	if !ok {
@@ -108,6 +146,6 @@ func (h *DriveHandler) writeDriveError(w http.ResponseWriter, err error) {
 	case errors.Is(err, telegram.ErrNotLinked):
 		writeError(w, http.StatusConflict, "link Telegram account first")
 	default:
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeTelegramError(w, err)
 	}
 }

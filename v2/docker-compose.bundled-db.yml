@@ -1,0 +1,9 @@
+# Bundled Postgres (and MinIO). Activate with: --profile bundled-db
+# Used by publish.sh and local full-stack Docker when not using external DATABASE_URL.
+services:
+  api:
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy

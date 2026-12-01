@@ -8,10 +8,17 @@ import (
 	"strings"
 	"time"
 
+	"log"
+
 	"telegram-drive/v2/api/internal/auth"
 	"telegram-drive/v2/api/internal/billing"
+	"telegram-drive/v2/api/internal/mail"
 	"telegram-drive/v2/api/internal/middleware"
+	"telegram-drive/v2/api/internal/oauth"
+	"telegram-drive/v2/api/internal/siteconfig"
 	"telegram-drive/v2/api/internal/store"
+
+	"github.com/pquerna/otp/totp"
 )
 
 const (
@@ -20,29 +27,83 @@ const (
 )
 
 type AuthHandler struct {
-	users    *store.UserRepository
-	sessions *store.SessionRepository
-	tokens   *auth.TokenService
-	billing  *billing.Service
+	users           *store.UserRepository
+	sessions        *store.SessionRepository
+	emailTokens     *store.EmailTokenRepository
+	teams           *store.TeamRepository
+	tokens          *auth.TokenService
+	billing         *billing.Service
+	mailer          *mail.Service
+	google             *oauth.Google
+	site               *siteconfig.Service
+	settings           *store.SystemSettingsRepository
+	webAppURL          string
+	apiPublicURL       string
+	envSkipEmailVerify bool
+	encKey             []byte
 }
 
 func NewAuthHandler(
 	users *store.UserRepository,
 	sessions *store.SessionRepository,
+	emailTokens *store.EmailTokenRepository,
+	teams *store.TeamRepository,
 	tokens *auth.TokenService,
 	billingSvc *billing.Service,
+	mailer *mail.Service,
+	google *oauth.Google,
+	site *siteconfig.Service,
+	settings *store.SystemSettingsRepository,
+	webAppURL string,
+	apiPublicURL string,
+	envSkipEmailVerify bool,
+	encKey []byte,
 ) *AuthHandler {
-	return &AuthHandler{users: users, sessions: sessions, tokens: tokens, billing: billingSvc}
+	return &AuthHandler{
+		users: users, sessions: sessions, emailTokens: emailTokens, teams: teams,
+		tokens: tokens, billing: billingSvc, mailer: mailer, google: google, site: site, settings: settings,
+		webAppURL: webAppURL, apiPublicURL: apiPublicURL,
+		envSkipEmailVerify: envSkipEmailVerify, encKey: encKey,
+	}
+}
+
+func (h *AuthHandler) verifyRecaptcha(ctx context.Context, token string) error {
+	if h.site == nil || !h.site.RecaptchaActive(ctx) {
+		return nil
+	}
+	cfg := h.site.Load(ctx)
+	ok, err := siteconfig.VerifyRecaptcha(ctx, cfg.RecaptchaSecretKey, token)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("recaptcha verification failed")
+	}
+	return nil
+}
+
+func (h *AuthHandler) emailVerificationRequired(ctx context.Context) bool {
+	if h.envSkipEmailVerify {
+		return false
+	}
+	enabled, err := h.settings.IsEnabled(ctx, store.SettingsKeyEmailVerification)
+	if err != nil {
+		return true
+	}
+	return enabled
 }
 
 type registerRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Email          string `json:"email"`
+	Password       string `json:"password"`
+	RecaptchaToken string `json:"recaptcha_token"`
 }
 
 type loginRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Email          string `json:"email"`
+	Password       string `json:"password"`
+	TOTPCode       string `json:"totp_code"`
+	RecaptchaToken string `json:"recaptcha_token"`
 }
 
 type refreshRequest struct {
@@ -75,6 +136,8 @@ type userResponse struct {
 	Email         string `json:"email"`
 	Plan          string `json:"plan"`
 	AccountLimit  int    `json:"account_limit"`
+	EmailVerified bool   `json:"email_verified"`
+	TOTPEnabled   bool   `json:"totp_enabled"`
 	Impersonation bool   `json:"impersonation,omitempty"`
 }
 
@@ -85,6 +148,10 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateCredentials(req.Email, req.Password); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := h.verifyRecaptcha(r.Context(), req.RecaptchaToken); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -105,7 +172,24 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondWithTokens(w, r, user)
+	if !h.emailVerificationRequired(r.Context()) {
+		_ = h.users.SetEmailVerified(r.Context(), user.ID)
+		h.respondWithTokens(w, r, user)
+		return
+	}
+
+	if err := h.sendVerificationEmail(r.Context(), user); err != nil {
+		log.Printf("verification email: %v", err)
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"message":        "Account created. Configure SMTP in admin to send verification emails, or ask an admin to verify your account.",
+			"email_verified": false,
+		})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"message":        "Account created. Check your email to verify before signing in.",
+		"email_verified": false,
+	})
 }
 
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
@@ -115,6 +199,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateCredentials(req.Email, req.Password); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := h.verifyRecaptcha(r.Context(), req.RecaptchaToken); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -128,6 +216,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "login failed")
 		return
 	}
+	if user.PasswordHash == "" {
+		writeError(w, http.StatusUnauthorized, "this account uses Google sign-in")
+		return
+	}
 	if !auth.CheckPassword(user.PasswordHash, req.Password) {
 		writeError(w, http.StatusUnauthorized, "invalid email or password")
 		return
@@ -135,6 +227,21 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	if user.SuspendedAt != nil {
 		writeError(w, http.StatusForbidden, "account suspended")
 		return
+	}
+	if h.emailVerificationRequired(r.Context()) && !user.EmailVerified() {
+		writeError(w, http.StatusForbidden, "email not verified")
+		return
+	}
+	if user.TOTPEnabled {
+		if req.TOTPCode == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"totp_required": true})
+			return
+		}
+		secret, err := h.totpSecret(r.Context(), user.ID)
+		if err != nil || !totp.Validate(req.TOTPCode, secret) {
+			writeError(w, http.StatusUnauthorized, "invalid 2FA code")
+			return
+		}
 	}
 
 	h.respondWithTokens(w, r, user)
@@ -327,6 +434,8 @@ func (h *AuthHandler) userToResponse(ctx context.Context, user *store.User, emai
 		Email:         email,
 		Plan:          plan,
 		AccountLimit:  limit,
+		EmailVerified: user.EmailVerified(),
+		TOTPEnabled:   user.TOTPEnabled,
 		Impersonation: impersonation,
 	}
 }
@@ -344,7 +453,7 @@ func (h *AuthHandler) respondWithTokens(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	_, err = h.sessions.Create(r.Context(), user.ID, hash, time.Now().Add(refreshTokenTTL))
+	_, err = h.sessions.Create(r.Context(), user.ID, hash, time.Now().Add(refreshTokenTTL), clientUserAgent(r), clientIP(r))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not persist session")
 		return

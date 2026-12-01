@@ -89,6 +89,7 @@ func (s *DriveService) UploadFile(
 type DownloadMeta struct {
 	Filename    string
 	ContentType string
+	Size        int64
 }
 
 // DownloadFile streams a Telegram file attachment to w. onReady is called before bytes are written.
@@ -121,22 +122,22 @@ func (s *DriveService) DownloadFile(
 			return fmt.Errorf("message has no downloadable file")
 		}
 
+		var total int64
+		if doc, ok := msg.Media.(*tg.MessageMediaDocument); ok {
+			if d, ok := doc.Document.(*tg.Document); ok {
+				total = d.Size
+			}
+		}
 		dlMeta := DownloadMeta{
 			Filename:    file.Name,
 			ContentType: file.MIMEType,
+			Size:        total,
 		}
 		if dlMeta.ContentType == "" {
 			dlMeta.ContentType = "application/octet-stream"
 		}
 		if onReady != nil {
 			onReady(dlMeta)
-		}
-
-		var total int64
-		if doc, ok := msg.Media.(*tg.MessageMediaDocument); ok {
-			if d, ok := doc.Document.(*tg.Document); ok {
-				total = d.Size
-			}
 		}
 
 		cw := &countingWriter{w: w, total: total, tracker: tracker}
@@ -163,10 +164,12 @@ func (s *DriveService) DeleteFile(
 	return RunLinkedLong(ctx, s.accounts, s.key, accountID, userID, func(ctx context.Context, api *tg.Client) error {
 		msgID := int(messageID)
 		if folderID == nil {
-			_, err := api.MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{
-				ID: []int{msgID},
+			return Invoke(ctx, func() error {
+				_, err := api.MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{
+					ID: []int{msgID},
+				})
+				return err
 			})
-			return err
 		}
 
 		peer, err := resolveInputPeer(ctx, api, folderID)
@@ -178,11 +181,13 @@ func (s *DriveService) DeleteFile(
 			return fmt.Errorf("invalid folder peer")
 		}
 
-		_, err = api.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{
-			Channel: &tg.InputChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash},
-			ID:      []int{msgID},
+		return Invoke(ctx, func() error {
+			_, err := api.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{
+				Channel: &tg.InputChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash},
+				ID:      []int{msgID},
+			})
+			return err
 		})
-		return err
 	})
 }
 
@@ -200,9 +205,11 @@ func fetchMessageByID(
 		if !ok {
 			return nil, fmt.Errorf("invalid channel peer")
 		}
-		res, err := api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{
-			Channel: &tg.InputChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash},
-			ID:      input,
+		res, err := InvokeResult(ctx, func() (tg.MessagesMessagesClass, error) {
+			return api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{
+				Channel: &tg.InputChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash},
+				ID:      input,
+			})
 		})
 		if err != nil {
 			return nil, err
@@ -210,7 +217,9 @@ func fetchMessageByID(
 		return firstMessageFromBatch(res)
 	}
 
-	res, err := api.MessagesGetMessages(ctx, input)
+	res, err := InvokeResult(ctx, func() (tg.MessagesMessagesClass, error) {
+		return api.MessagesGetMessages(ctx, input)
+	})
 	if err != nil {
 		return nil, err
 	}

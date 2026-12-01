@@ -1,0 +1,15 @@
+{
+  "identifier": "default",
+  "platforms": ["linux", "macOS", "windows"],
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "deep-link:default",
+    "store:default",
+    "dialog:default",
+    "process:default",
+    "shell:allow-open",
+    "updater:default"
+  ]
+}

@@ -235,10 +235,8 @@ func (h *MediaHandler) writeMediaError(w http.ResponseWriter, err error) {
 		strings.Contains(lower, "no media"),
 		strings.Contains(lower, "empty thumbnail"):
 		writeError(w, http.StatusNotFound, msg)
-	case strings.Contains(lower, "flood"):
-		writeError(w, http.StatusTooManyRequests, msg)
 	default:
-		writeError(w, http.StatusBadGateway, msg)
+		writeTelegramError(w, err)
 	}
 }
 

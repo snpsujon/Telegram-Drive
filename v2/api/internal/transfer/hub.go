@@ -1,11 +1,15 @@
 package transfer
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 // Event is sent over SSE to clients tracking a transfer.
@@ -21,10 +25,59 @@ type Event struct {
 type Hub struct {
 	mu   sync.RWMutex
 	subs map[string]map[chan Event]struct{}
+	rdb  *redis.Client
 }
 
 func NewHub() *Hub {
 	return &Hub{subs: make(map[string]map[chan Event]struct{})}
+}
+
+// NewHubWithRedis attaches Redis pub/sub relay when redisURL is set (multi-instance SSE).
+func NewHubWithRedis(redisURL string) *Hub {
+	h := NewHub()
+	if redisURL == "" {
+		return h
+	}
+	opt, err := redis.ParseURL(redisURL)
+	if err != nil {
+		log.Printf("transfer: redis parse: %v", err)
+		return h
+	}
+	rdb := redis.NewClient(opt)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		log.Printf("transfer: redis unavailable (%v) — using in-memory SSE only (start Redis or unset REDIS_URL)", err)
+		_ = rdb.Close()
+		return h
+	}
+	h.rdb = rdb
+	go h.redisSubscribeLoop()
+	log.Println("transfer: redis relay enabled")
+	return h
+}
+
+func (h *Hub) redisSubscribeLoop() {
+	ctx := context.Background()
+	sub := h.rdb.PSubscribe(ctx, "td:transfer:*")
+	for msg := range sub.Channel() {
+		var ev Event
+		if json.Unmarshal([]byte(msg.Payload), &ev) == nil && ev.ID != "" {
+			h.publishLocal(ev.ID, ev)
+		}
+	}
+}
+
+func (h *Hub) publishLocal(transferID string, ev Event) {
+	ev.ID = transferID
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for ch := range h.subs[transferID] {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
 }
 
 func (h *Hub) Subscribe(transferID string) (<-chan Event, func()) {
@@ -49,13 +102,10 @@ func (h *Hub) Subscribe(transferID string) (<-chan Event, func()) {
 
 func (h *Hub) Publish(transferID string, ev Event) {
 	ev.ID = transferID
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	for ch := range h.subs[transferID] {
-		select {
-		case ch <- ev:
-		default:
-		}
+	h.publishLocal(transferID, ev)
+	if h.rdb != nil {
+		b, _ := json.Marshal(ev)
+		_ = h.rdb.Publish(context.Background(), "td:transfer:"+transferID, b).Err()
 	}
 }
 

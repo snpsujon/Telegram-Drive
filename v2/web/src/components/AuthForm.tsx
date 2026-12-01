@@ -10,6 +10,7 @@ type Props = {
   alternateHref: string;
   alternateLabel: string;
   onSubmit: (email: string, password: string) => Promise<void>;
+  footer?: React.ReactNode;
 };
 
 export function AuthForm({
@@ -19,6 +20,7 @@ export function AuthForm({
   alternateHref,
   alternateLabel,
   onSubmit,
+  footer,
 }: Props) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -55,6 +57,8 @@ export function AuthForm({
             {error}
           </p>
         )}
+
+        {footer}
 
         <label className="mb-4 block text-sm">
           <span className="mb-1 block text-[var(--muted)]">Email</span>

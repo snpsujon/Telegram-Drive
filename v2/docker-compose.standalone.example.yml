@@ -1,0 +1,76 @@
+# Example: single-file production compose (external Postgres, bundled Redis).
+# Copy to docker-compose.yml or merge with your own file.
+#
+# IMPORTANT: NEXT_PUBLIC_* must be passed as build.args (not only environment).
+# Then rebuild web after changing the API URL:
+#   docker compose -f docker-compose.standalone.example.yml build --no-cache web
+#   docker compose -f docker-compose.standalone.example.yml up -d
+
+name: telegram-drive-v2
+
+services:
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: tgdrive-v2-api
+    restart: unless-stopped
+    ports:
+      - "9060:8080"
+    env_file:
+      - .env
+    environment:
+      API_HOST: 0.0.0.0
+      API_PORT: "8080"
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: redis://redis:6379
+      WEB_APP_URL: ${WEB_APP_URL}
+      API_PUBLIC_URL: ${API_PUBLIC_URL}
+      CORS_ORIGINS: ${CORS_ORIGINS}
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - tgnet
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      args:
+        # Baked into the Next.js bundle at build time — required for browser API calls
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
+        NEXT_PUBLIC_ADMIN_API_KEY: ${NEXT_PUBLIC_ADMIN_API_KEY:-}
+    container_name: tgdrive-v2-web
+    restart: unless-stopped
+    ports:
+      - "9050:3000"
+    environment:
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - tgnet
+
+  redis:
+    image: redis:7-alpine
+    container_name: tgdrive-v2-redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - tgnet
+
+volumes:
+  redis_data:
+
+networks:
+  tgnet:
+    driver: bridge

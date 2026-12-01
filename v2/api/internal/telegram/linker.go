@@ -3,7 +3,6 @@ package telegram
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -11,7 +10,6 @@ import (
 	"telegram-drive/v2/api/internal/store"
 
 	"github.com/google/uuid"
-	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/tg"
 )
@@ -62,6 +60,7 @@ func (s *LinkService) RequestCode(ctx context.Context, userID, accountID uuid.UU
 	if acc.Status == store.StatusLinked {
 		return ErrAlreadyLinked
 	}
+	// pending and error may (re)start link flow
 
 	if err := s.accounts.ResetLinkState(ctx, accountID); err != nil {
 		return err
@@ -79,7 +78,7 @@ func (s *LinkService) RequestCode(ctx context.Context, userID, accountID uuid.UU
 	return s.runClient(ctx, apiID, acc.APIHash, storage, func(ctx context.Context, authClient *auth.Client) error {
 		sent, err := authClient.SendCode(ctx, phone, auth.SendCodeOptions{})
 		if err != nil {
-			return mapTelegramErr(err)
+			return MapError(err)
 		}
 		sentCode, ok := sent.(*tg.AuthSentCode)
 		if !ok {
@@ -123,7 +122,7 @@ func (s *LinkService) SignIn(ctx context.Context, userID, accountID uuid.UUID, c
 			return nil
 		}
 		if err != nil {
-			linkErr = mapTelegramErr(err)
+			linkErr = MapError(err)
 			return linkErr
 		}
 		return nil
@@ -173,7 +172,7 @@ func (s *LinkService) Password(ctx context.Context, userID, accountID uuid.UUID,
 				linkErr = errors.New("invalid password")
 				return linkErr
 			}
-			linkErr = mapTelegramErr(err)
+			linkErr = MapError(err)
 			return linkErr
 		}
 		return nil
@@ -221,25 +220,13 @@ func (s *LinkService) runClient(
 	storage *AccountSessionStorage,
 	fn func(ctx context.Context, authClient *auth.Client) error,
 ) error {
-	client := telegram.NewClient(apiID, apiHash, telegram.Options{
-		SessionStorage: storage,
-	})
+	client, rec, err := newClient(apiID, apiHash, storage)
+	if err != nil {
+		return err
+	}
 
-	runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-
-	return client.Run(runCtx, func(ctx context.Context) error {
+	return runWithConnectTimeout(ctx, client, rec, 2*time.Minute, func(ctx context.Context) error {
 		return fn(ctx, client.Auth())
 	})
 }
 
-func mapTelegramErr(err error) error {
-	if err == nil {
-		return nil
-	}
-	msg := err.Error()
-	if strings.Contains(msg, "FLOOD_WAIT") {
-		return fmt.Errorf("telegram rate limit: %w", err)
-	}
-	return fmt.Errorf("telegram: %w", err)
-}

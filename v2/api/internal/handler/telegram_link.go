@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 
 	"telegram-drive/v2/api/internal/middleware"
 	"telegram-drive/v2/api/internal/store"
@@ -80,6 +79,31 @@ func (h *TelegramLinkHandler) SignIn(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+func (h *TelegramLinkHandler) Relink(w http.ResponseWriter, r *http.Request) {
+	userID, accountID, ok := h.parseAccount(w, r)
+	if !ok {
+		return
+	}
+	acc, err := h.accounts.GetByIDForUser(r.Context(), accountID, userID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "account not found")
+		return
+	}
+	if acc.Status == store.StatusLinked {
+		writeError(w, http.StatusConflict, "account is already linked")
+		return
+	}
+	if err := h.accounts.ResetLinkState(r.Context(), accountID); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not reset link state")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"status":  "pending",
+		"message": "Enter phone and verification code to reconnect.",
+	})
+}
+
 func (h *TelegramLinkHandler) Password(w http.ResponseWriter, r *http.Request) {
 	userID, accountID, ok := h.parseAccount(w, r)
 	if !ok {
@@ -130,12 +154,11 @@ func (h *TelegramLinkHandler) writeLinkError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "account already linked")
 	case errors.Is(err, telegram.ErrCodeNotRequested):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, telegram.ErrInvalidAPICredentials):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, telegram.ErrTelegramUnreachable):
+		writeError(w, http.StatusGatewayTimeout, err.Error())
 	default:
-		msg := err.Error()
-		if strings.Contains(msg, "FLOOD_WAIT") || strings.Contains(msg, "rate limit") {
-			writeError(w, http.StatusTooManyRequests, msg)
-			return
-		}
-		writeError(w, http.StatusBadGateway, msg)
+		writeTelegramError(w, err)
 	}
 }

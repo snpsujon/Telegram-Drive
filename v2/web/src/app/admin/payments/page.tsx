@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { GatewayConfigPanel } from "@/components/admin/GatewayConfigPanel";
+import { AdminSwitch } from "@/components/admin/AdminSwitch";
 import {
   listAdminCheckouts,
   listAdminGateways,
@@ -92,17 +93,13 @@ export default function AdminPaymentsPage() {
                 >
                   {expanded === g.id ? "Hide credentials" : "Credentials"}
                 </button>
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={g.enabled}
-                    disabled={!g.configured}
-                    onChange={(e) =>
-                      setGatewayEnabled(g.id, e.target.checked).then(load)
-                    }
-                  />
-                  Active
-                </label>
+                <AdminSwitch
+                  checked={g.enabled}
+                  disabled={!g.configured}
+                  onCheckedChange={(checked) =>
+                    setGatewayEnabled(g.id, checked).then(load)
+                  }
+                />
               </div>
             </div>
             {expanded === g.id && (

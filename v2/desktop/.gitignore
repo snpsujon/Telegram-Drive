@@ -1,0 +1,36 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea
+
+# Env
+.env
+.env.local
+.env.production
+
+# Tauri
+src-tauri/target
+
+# Android (local SDK paths; gen/android is committed)
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/**/build/
+src-tauri/gen/android/local.properties
+src-tauri/gen/android/.idea/
+src-tauri/gen/android/app/google-services.json
+
+# Updater signing (public key is in src-tauri/tauri.conf.json)
+tauri-signing.key
+tauri-signing.key.pub

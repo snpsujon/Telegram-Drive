@@ -1,0 +1,63 @@
+# Telegram Drive v2 — full stack (Postgres, Redis, API, Web)
+#
+#   cp .env.docker.example .env
+#   docker compose up -d --build
+#
+# App: http://localhost:3000  |  API: http://localhost:8080
+
+name: telegram-drive-v2
+
+include:
+  - path: ./infra/docker-compose.yml
+
+services:
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: tgdrive-v2-api
+    restart: unless-stopped
+    # Host ports: docker-compose.prod.yml (prod) or docker-compose.dev.yml (local)
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      API_HOST: 0.0.0.0
+      API_PORT: "8080"
+      DATABASE_URL: ${DATABASE_URL:-postgres://tgdrive:tgdrive@postgres:5432/telegram_drive_v2?sslmode=disable}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      SITE_ASSETS_DIR: /app/data/site-assets
+      WEB_APP_URL: ${WEB_APP_URL:-http://localhost:3000}
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-http://localhost:8080}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+    volumes:
+      - api_site_assets:/app/data/site-assets
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
+        NEXT_PUBLIC_ADMIN_API_KEY: ${NEXT_PUBLIC_ADMIN_API_KEY:-}
+    container_name: tgdrive-v2-web
+    restart: unless-stopped
+    # Host ports: docker-compose.prod.yml (prod) or docker-compose.dev.yml (local)
+    environment:
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  api_site_assets:

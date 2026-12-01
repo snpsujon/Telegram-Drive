@@ -254,12 +254,14 @@ Telegram remains source of truth for files; DB caches folder list and job state.
 
 ### Phase 5 — Native clients (parallel / after beta)
 
-| Client | Approach |
-|--------|----------|
-| **Android** | Kotlin Compose or React Native → same REST API |
-| **Windows / desktop** | Tauri 2 or Flutter → same API; optional offline queue later |
+| Client | Approach | Docs |
+|--------|----------|------|
+| **Windows / macOS / Linux** | Tauri 2 + Vite in `v2/desktop/` → same REST API | [docs/DESKTOP_ROADMAP.md](./docs/DESKTOP_ROADMAP.md) — **beta** |
+| **Android** | **Same `v2/desktop/`** + Tauri Android target → same REST API | [docs/ANDROID_ROADMAP.md](./docs/ANDROID_ROADMAP.md), [docs/ANDROID_IMPLEMENTATION_PLAN.md](./docs/ANDROID_IMPLEMENTATION_PLAN.md) |
 
 Do **not** embed grammers in each client again—one Telegram implementation on the server.
+
+**Android default:** extend desktop React app (not a separate Kotlin/RN app) unless Tauri mobile is blocked—see Android roadmap §3.
 
 ---
 

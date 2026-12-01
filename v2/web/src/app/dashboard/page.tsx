@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AccountSidebar } from "@/components/dashboard/AccountSidebar";
+import { CommandCenter } from "@/components/dashboard/CommandCenter";
 import { DriveBrowser } from "@/components/drive/DriveBrowser";
 import {
   getSelectedAccountId,
@@ -165,12 +166,6 @@ export default function DashboardPage() {
           >
             Account settings
           </Link>
-          <Link
-            href="/"
-            className="text-sm text-[var(--muted)] hover:text-[var(--accent)]"
-          >
-            Health check
-          </Link>
           <button
             type="button"
             onClick={handleLogout}
@@ -191,6 +186,13 @@ export default function DashboardPage() {
         />
 
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--background)]">
+          <CommandCenter
+            accounts={accountsMeta?.accounts ?? []}
+            onOpenAccount={(id) => {
+              const acc = accountsMeta?.accounts.find((a) => a.id === id);
+              if (acc) handleSelect(acc);
+            }}
+          />
           {!showDrive ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
               <p className="text-[var(--muted)]">

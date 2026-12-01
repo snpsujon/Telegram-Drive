@@ -1,4 +1,4 @@
-import { API_URL } from "@/lib/api";
+import { getApiUrl } from "@/lib/api-url";
 import { getAdminKey } from "@/lib/admin-auth";
 
 export type SubscriptionPlan = {
@@ -48,10 +48,21 @@ export type AdminUser = {
   plan: string;
   role: string;
   suspended: boolean;
+  email_verified: boolean;
+  email_verified_at?: string | null;
+  google_linked: boolean;
+  has_password: boolean;
+  totp_enabled: boolean;
   tg_account_count: number;
   tg_account_limit: number;
   tg_account_limit_override?: number | null;
   plan_tg_limit: number;
+  bytes_uploaded_month: number;
+  bytes_downloaded_month: number;
+  usage_month?: string;
+  bandwidth_gb_month: number;
+  bandwidth_gb_month_override?: number | null;
+  plan_bandwidth_gb_month: number;
   created_at: string;
 };
 
@@ -60,6 +71,7 @@ export type AdminUserListParams = {
   plan?: string;
   status?: string;
   role?: string;
+  verified?: string;
   page?: number;
   per_page?: number;
 };
@@ -110,7 +122,7 @@ export type ImpersonateResult = {
 
 async function adminFetch(path: string, init?: RequestInit) {
   const key = getAdminKey();
-  const res = await fetch(`${API_URL}${path}`, {
+  const res = await fetch(`${getApiUrl()}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
@@ -155,7 +167,7 @@ export async function updateAdminPlan(
 
 export async function deleteAdminPlan(slug: string): Promise<void> {
   const key = getAdminKey();
-  const res = await fetch(`${API_URL}/admin/plans/${slug}`, {
+  const res = await fetch(`${getApiUrl()}/admin/plans/${slug}`, {
     method: "DELETE",
     headers: { "X-Admin-Key": key },
   });
@@ -205,6 +217,47 @@ export async function setGatewayEnabled(id: string, enabled: boolean): Promise<v
   });
 }
 
+function normalizeAdminUser(raw: Record<string, unknown>): AdminUser {
+  const num = (v: unknown, fallback = 0) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const optInt = (v: unknown): number | null | undefined => {
+    if (v === null || v === undefined || v === "") return v === null ? null : undefined;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const planBw = num(raw.plan_bandwidth_gb_month ?? raw.PlanBandwidthGBMonth, 10);
+  const bwOverride = optInt(raw.bandwidth_gb_month_override ?? raw.BandwidthGBMonthOverride);
+  let bandwidthGb = num(raw.bandwidth_gb_month ?? raw.BandwidthGBMonth, planBw);
+  if (bwOverride != null) bandwidthGb = bwOverride;
+
+  return {
+    id: String(raw.id ?? raw.ID ?? ""),
+    email: String(raw.email ?? raw.Email ?? ""),
+    plan: String(raw.plan ?? raw.Plan ?? "free"),
+    role: String(raw.role ?? raw.Role ?? "user"),
+    suspended: Boolean(raw.suspended ?? raw.Suspended),
+    email_verified: Boolean(raw.email_verified ?? raw.EmailVerified),
+    email_verified_at:
+      raw.email_verified_at != null ? String(raw.email_verified_at) : null,
+    google_linked: Boolean(raw.google_linked ?? raw.GoogleLinked),
+    has_password: Boolean(raw.has_password ?? raw.HasPassword ?? true),
+    totp_enabled: Boolean(raw.totp_enabled ?? raw.TOTPEnabled),
+    tg_account_count: num(raw.tg_account_count ?? raw.TgAccounts),
+    tg_account_limit: num(raw.tg_account_limit ?? raw.TgAccountLimit, 1),
+    tg_account_limit_override: optInt(raw.tg_account_limit_override ?? raw.TgAccountLimitOverride) ?? null,
+    plan_tg_limit: num(raw.plan_tg_limit ?? raw.PlanTgLimit, 1),
+    bytes_uploaded_month: num(raw.bytes_uploaded_month ?? raw.BytesUploadedMonth),
+    bytes_downloaded_month: num(raw.bytes_downloaded_month ?? raw.BytesDownloadedMonth),
+    usage_month: String(raw.usage_month ?? raw.UsageMonth ?? ""),
+    bandwidth_gb_month: bandwidthGb,
+    bandwidth_gb_month_override: bwOverride ?? null,
+    plan_bandwidth_gb_month: planBw,
+    created_at: String(raw.created_at ?? raw.CreatedAt ?? ""),
+  };
+}
+
 export async function listAdminUsers(
   params: AdminUserListParams = {}
 ): Promise<AdminUserListResult> {
@@ -213,10 +266,19 @@ export async function listAdminUsers(
   if (params.plan) q.set("plan", params.plan);
   if (params.status) q.set("status", params.status);
   if (params.role) q.set("role", params.role);
+  if (params.verified) q.set("verified", params.verified);
   if (params.page) q.set("page", String(params.page));
   if (params.per_page) q.set("per_page", String(params.per_page));
   const qs = q.toString();
-  return adminFetch(`/admin/users${qs ? `?${qs}` : ""}`) as Promise<AdminUserListResult>;
+  const data = (await adminFetch(`/admin/users${qs ? `?${qs}` : ""}`)) as AdminUserListResult & {
+    users?: Record<string, unknown>[];
+  };
+  return {
+    ...data,
+    users: (data.users ?? []).map((u) =>
+      normalizeAdminUser(u as Record<string, unknown>)
+    ),
+  };
 }
 
 export async function patchAdminUser(
@@ -226,6 +288,11 @@ export async function patchAdminUser(
     suspended?: boolean;
     tg_account_limit?: number;
     clear_tg_account_limit?: boolean;
+    bandwidth_gb_month?: number;
+    clear_bandwidth_gb_month?: boolean;
+    email?: string;
+    email_verified?: boolean;
+    role?: string;
   }
 ): Promise<void> {
   await adminFetch(`/admin/users/${id}`, {
@@ -246,4 +313,193 @@ export async function listAdminCheckouts(): Promise<PaymentCheckout[]> {
 export async function listAdminAudit(): Promise<AuditEntry[]> {
   const data = (await adminFetch("/admin/audit")) as { entries: AuditEntry[] };
   return data.entries ?? [];
+}
+
+export type SMTPConfigField = {
+  key: string;
+  label: string;
+  secret: boolean;
+  set: boolean;
+  masked?: string;
+};
+
+export type SMTPConfigView = {
+  key: string;
+  configured: boolean;
+  enabled: boolean;
+  fields: SMTPConfigField[];
+  /** Google OAuth only — exact URI to add in Google Cloud Console */
+  redirect_uri?: string;
+};
+
+export type EmailVerificationSettings = {
+  key: string;
+  enabled: boolean;
+};
+
+export async function fetchSMTPConfig(): Promise<SMTPConfigView> {
+  return adminFetch("/admin/smtp/config") as Promise<SMTPConfigView>;
+}
+
+export async function saveSMTPConfig(
+  fields: Record<string, string>,
+  clear = false,
+  enabled?: boolean
+): Promise<SMTPConfigView> {
+  const body = clear ? { clear: true } : { fields, ...(enabled !== undefined ? { enabled } : {}) };
+  return adminFetch("/admin/smtp/config", {
+    method: "PUT",
+    body: JSON.stringify(body),
+  }) as Promise<SMTPConfigView>;
+}
+
+export async function setSMTPEnabled(enabled: boolean): Promise<SMTPConfigView> {
+  return adminFetch("/admin/smtp", {
+    method: "PATCH",
+    body: JSON.stringify({ enabled }),
+  }) as Promise<SMTPConfigView>;
+}
+
+export async function testSMTP(to: string): Promise<void> {
+  await adminFetch("/admin/smtp/test", {
+    method: "POST",
+    body: JSON.stringify({ to }),
+  });
+}
+
+export async function fetchGoogleOAuthConfig(): Promise<SMTPConfigView> {
+  return adminFetch("/admin/oauth/google/config") as Promise<SMTPConfigView>;
+}
+
+export async function saveGoogleOAuthConfig(
+  fields: Record<string, string>,
+  clear = false,
+  enabled?: boolean
+): Promise<SMTPConfigView> {
+  const body = clear ? { clear: true } : { fields, ...(enabled !== undefined ? { enabled } : {}) };
+  return adminFetch("/admin/oauth/google/config", {
+    method: "PUT",
+    body: JSON.stringify(body),
+  }) as Promise<SMTPConfigView>;
+}
+
+export async function setGoogleOAuthEnabled(enabled: boolean): Promise<SMTPConfigView> {
+  return adminFetch("/admin/oauth/google", {
+    method: "PATCH",
+    body: JSON.stringify({ enabled }),
+  }) as Promise<SMTPConfigView>;
+}
+
+export async function fetchEmailVerificationSettings(): Promise<EmailVerificationSettings> {
+  return adminFetch("/admin/auth/email-verification") as Promise<EmailVerificationSettings>;
+}
+
+export async function setEmailVerificationEnabled(enabled: boolean): Promise<EmailVerificationSettings> {
+  return adminFetch("/admin/auth/email-verification", {
+    method: "PATCH",
+    body: JSON.stringify({ enabled }),
+  }) as Promise<EmailVerificationSettings>;
+}
+
+export type SiteConfigField = {
+  key: string;
+  label: string;
+  secret: boolean;
+  set: boolean;
+  masked?: string;
+};
+
+export type PlatformDownloadConfig = {
+  enabled: boolean;
+  url: string;
+  label?: string;
+};
+
+export type SiteConfigView = {
+  key: string;
+  configured: boolean;
+  fields: SiteConfigField[];
+  ga_enabled: boolean;
+  recaptcha_enabled: boolean;
+  downloads_section_enabled: boolean;
+  downloads?: Record<string, PlatformDownloadConfig>;
+};
+
+export async function fetchSiteConfig(): Promise<SiteConfigView> {
+  return adminFetch("/admin/site/config") as Promise<SiteConfigView>;
+}
+
+export async function saveSiteConfig(
+  fields: Record<string, string>,
+  gaEnabled: boolean,
+  recaptchaEnabled: boolean,
+  downloadsSectionEnabled: boolean,
+  downloads: Record<string, PlatformDownloadConfig>
+): Promise<SiteConfigView> {
+  return adminFetch("/admin/site/config", {
+    method: "PUT",
+    body: JSON.stringify({
+      fields,
+      ga_enabled: gaEnabled,
+      recaptcha_enabled: recaptchaEnabled,
+      downloads_section_enabled: downloadsSectionEnabled,
+      downloads,
+    }),
+  }) as Promise<SiteConfigView>;
+}
+
+export async function uploadSiteAsset(
+  kind: "logo" | "favicon" | "og",
+  file: File
+): Promise<{ url: string }> {
+  const key = getAdminKey();
+  const form = new FormData();
+  form.append("kind", kind);
+  form.append("file", file);
+  const res = await fetch(`${getApiUrl()}/admin/site/assets`, {
+    method: "POST",
+    headers: key ? { "X-Admin-Key": key } : {},
+    body: form,
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error ?? res.statusText);
+  }
+  return res.json() as Promise<{ url: string }>;
+}
+
+export async function uploadSiteDownload(
+  platform: "windows" | "mac" | "android" | "ios",
+  file: File
+): Promise<{ url: string }> {
+  const key = getAdminKey();
+  if (!key) {
+    throw new Error("Admin API key missing — sign in at /admin/login");
+  }
+  const apiUrl = getApiUrl();
+  const form = new FormData();
+  form.append("platform", platform);
+  form.append("file", file);
+  let res: Response;
+  try {
+    res = await fetch(`${apiUrl}/admin/site/downloads`, {
+      method: "POST",
+      headers: { "X-Admin-Key": key },
+      body: form,
+    });
+  } catch {
+    throw new Error(
+      `Cannot reach API at ${apiUrl}. Start the API (cd v2/api && go run ./cmd/server) and restart it after pulling updates.`
+    );
+  }
+  if (res.status === 404) {
+    throw new Error(
+      "Upload endpoint not found — restart the API server so /admin/site/downloads is registered."
+    );
+  }
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error ?? res.statusText);
+  }
+  return res.json() as Promise<{ url: string }>;
 }

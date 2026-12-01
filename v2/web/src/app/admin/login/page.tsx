@@ -27,12 +27,11 @@ export default function AdminLoginPage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center p-6">
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--card)] p-6"
-      >
-        <h1 className="text-xl font-bold">Admin sign in</h1>
+    <form
+      onSubmit={handleSubmit}
+      className="admin-login-card w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--card)] p-8 shadow-xl"
+    >
+        <h1 className="text-xl font-bold tracking-tight">Admin sign in</h1>
         <p className="mt-2 text-sm text-[var(--muted)]">
           Enter <code className="rounded bg-[var(--background)] px-1">ADMIN_API_KEY</code> from{" "}
           <code className="rounded bg-[var(--background)] px-1">v2/.env</code>
@@ -54,6 +53,5 @@ export default function AdminLoginPage() {
           {loading ? "Checking…" : "Enter admin panel"}
         </button>
       </form>
-    </main>
   );
 }

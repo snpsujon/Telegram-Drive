@@ -1,0 +1,23 @@
+{
+  "version": "2.0.1",
+  "notes": "Bug fixes and performance improvements.",
+  "pub_date": "2026-05-24T12:00:00Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "PASTE_CONTENTS_OF_.sig_FILE_HERE",
+      "url": "https://github.com/caamer20/Telegram-Drive/releases/download/v2-desktop-v2.0.1/Telegram-Drive_2.0.1_x64-setup.nsis.zip"
+    },
+    "darwin-x86_64": {
+      "signature": "",
+      "url": ""
+    },
+    "darwin-aarch64": {
+      "signature": "",
+      "url": ""
+    },
+    "linux-x86_64": {
+      "signature": "",
+      "url": ""
+    }
+  }
+}

@@ -2,12 +2,15 @@
 
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { HardDrive, Pencil, Plus, Settings, User } from "lucide-react";
+import { HardDrive, Pencil, Plus, Settings } from "lucide-react";
+import { AccountSidebarView } from "@tgdrive/ui/dashboard";
+import { TelegramApiCredentialsNote } from "@/components/TelegramApiCredentialsNote";
 import { TelegramLinkWizard } from "@/components/TelegramLinkWizard";
 import {
   createTelegramAccount,
   deleteTelegramAccount,
   listTelegramAccounts,
+  relinkTelegramAccount,
   updateTelegramAccountLabel,
   type TelegramAccount,
   type TelegramAccountsMeta,
@@ -168,15 +171,16 @@ export function AccountSidebar({
   }
 
   return (
-    <aside className="flex w-64 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--card)]">
-      <div className="border-b border-[var(--border)] p-4">
-        <div className="flex items-center gap-2 text-sm text-[var(--muted)]">
-          <User className="h-4 w-4 shrink-0" />
-          <span className="truncate">{user.email}</span>
-        </div>
-        <p className="mt-1 text-xs capitalize text-[var(--muted)]">
-          {plan} · {accounts.length}/{limit} accounts
-        </p>
+    <AccountSidebarView
+      userEmail={user.email}
+      plan={plan}
+      accountsCount={accounts.length}
+      accountLimit={limit}
+      loading={loading}
+      error={error}
+      accounts={accounts}
+      selectedId={selectedId}
+      settingsLink={
         <Link
           href="/settings"
           className="mt-2 inline-flex items-center gap-1.5 text-xs text-[var(--accent)] hover:underline"
@@ -184,13 +188,9 @@ export function AccountSidebar({
           <Settings className="h-3.5 w-3.5" />
           Account settings
         </Link>
-      </div>
-
-      <div className="flex items-center justify-between px-3 py-2">
-        <span className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
-          Telegram accounts
-        </span>
-        {!atLimit && (
+      }
+      addAccountControl={
+        !atLimit ? (
           <button
             type="button"
             onClick={() => setShowForm((v) => !v)}
@@ -199,175 +199,190 @@ export function AccountSidebar({
           >
             <Plus className="h-4 w-4" />
           </button>
-        )}
-      </div>
-
-      {error && (
-        <p className="mx-3 mb-2 rounded bg-red-500/10 px-2 py-1 text-xs text-red-400">
-          {error}
-        </p>
-      )}
-
-      {showForm && !atLimit && (
-        <form onSubmit={handleCreate} className="space-y-2 border-b border-[var(--border)] px-3 pb-3">
-          <input
-            required
-            placeholder="Label"
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs"
-          />
-          <input
-            required
-            placeholder="API ID"
-            value={apiId}
-            onChange={(e) => setApiId(e.target.value)}
-            className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs"
-          />
-          <input
-            required
-            placeholder="API Hash"
-            value={apiHash}
-            onChange={(e) => setApiHash(e.target.value)}
-            className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 font-mono text-xs"
-          />
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full rounded bg-[var(--accent)] py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+        ) : undefined
+      }
+      beforeList={
+        showForm && !atLimit ? (
+          <form
+            onSubmit={handleCreate}
+            className="space-y-2 border-b border-[var(--border)] px-3 pb-3"
           >
-            {submitting ? "Saving…" : "Save & link"}
-          </button>
-        </form>
-      )}
-
-      <nav className="flex-1 overflow-y-auto p-2">
-        {loading ? (
-          <p className="p-2 text-xs text-[var(--muted)]">Loading…</p>
-        ) : accounts.length === 0 ? (
-          <p className="p-2 text-xs text-[var(--muted)]">No accounts yet. Add one above.</p>
-        ) : (
-          <ul className="space-y-1">
-            {accounts.map((acc) => {
-              const active = selectedId === acc.id;
-              return (
-                <li key={acc.id}>
-                  {editingId === acc.id ? (
-                    <div className="rounded-lg bg-[var(--accent)]/10 px-2 py-2 ring-1 ring-[var(--accent)]/40">
-                      <input
-                        type="text"
-                        autoFocus
-                        maxLength={120}
-                        value={editLabel}
-                        onChange={(e) => setEditLabel(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") saveRename(acc.id);
-                          if (e.key === "Escape") {
-                            setEditingId(null);
-                            setEditLabel("");
-                          }
-                        }}
-                        className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-sm"
-                      />
-                      <div className="mt-1.5 flex gap-1">
-                        <button
-                          type="button"
-                          disabled={savingLabel}
-                          onClick={() => saveRename(acc.id)}
-                          className="flex-1 rounded bg-[var(--accent)] py-1 text-[10px] font-semibold text-white disabled:opacity-50"
-                        >
-                          {savingLabel ? "Saving…" : "Save"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingId(null);
-                            setEditLabel("");
-                          }}
-                          className="rounded border border-[var(--border)] px-2 py-1 text-[10px]"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelect(acc);
-                        if (acc.status === "pending") setLinkingId(acc.id);
-                      }}
-                      className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition ${
-                        active
-                          ? "bg-[var(--accent)]/15 text-[var(--accent)] ring-1 ring-[var(--accent)]/40"
-                          : "hover:bg-[var(--background)]"
-                      }`}
-                    >
-                      <HardDrive className="h-4 w-4 shrink-0" />
-                      <span className="flex-1 truncate">{acc.label}</span>
-                      {active && (
-                        <span
-                          role="button"
-                          tabIndex={0}
-                          title="Rename"
-                          onClick={(e) => startRename(acc, e)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") startRename(acc, e as unknown as React.MouseEvent);
-                          }}
-                          className="rounded p-0.5 hover:bg-[var(--accent)]/20"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </span>
-                      )}
-                      {statusDot(acc.status)}
-                    </button>
-                  )}
-                  {active && editingId !== acc.id && (
-                    <div className="ml-9 mt-0.5 flex gap-3 text-[10px]">
-                      <button
-                        type="button"
-                        onClick={(e) => startRename(acc, e)}
-                        className="text-[var(--accent)] hover:underline"
-                      >
-                        Rename
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => handleDelete(acc.id, e)}
-                        className="text-red-400 hover:underline"
-                      >
-                        Remove account
-                      </button>
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </nav>
-
-      {linkingId && (
-        <div className="border-t border-[var(--border)] p-3">
-          {(() => {
-            const acc = accounts.find((a) => a.id === linkingId);
-            if (!acc || acc.status !== "pending") return null;
-            return (
-              <TelegramLinkWizard
-                accountId={acc.id}
-                accountLabel={acc.label}
-                initialPhone={acc.phone ?? ""}
-                onLinked={async () => {
-                  setLinkingId(null);
-                  const updated = await load();
-                  if (updated) onAccountsChange?.(updated);
+            <TelegramApiCredentialsNote compact />
+            <input
+              required
+              placeholder="Label"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs"
+            />
+            <input
+              required
+              placeholder="API ID"
+              value={apiId}
+              onChange={(e) => setApiId(e.target.value)}
+              className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs"
+            />
+            <input
+              required
+              placeholder="API Hash"
+              value={apiHash}
+              onChange={(e) => setApiHash(e.target.value)}
+              className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 font-mono text-xs"
+            />
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full rounded bg-[var(--accent)] py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+            >
+              {submitting ? "Saving…" : "Save & link"}
+            </button>
+          </form>
+        ) : undefined
+      }
+      emptyState={
+        <p className="p-2 text-xs text-[var(--muted)]">No accounts yet. Add one above.</p>
+      }
+      renderAccountItem={(acc, active) =>
+        editingId === acc.id ? (
+          <div className="rounded-lg bg-[var(--accent)]/10 px-2 py-2 ring-1 ring-[var(--accent)]/40">
+            <input
+              type="text"
+              autoFocus
+              maxLength={120}
+              value={editLabel}
+              onChange={(e) => setEditLabel(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") saveRename(acc.id);
+                if (e.key === "Escape") {
+                  setEditingId(null);
+                  setEditLabel("");
+                }
+              }}
+              className="w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-sm"
+            />
+            <div className="mt-1.5 flex gap-1">
+              <button
+                type="button"
+                disabled={savingLabel}
+                onClick={() => saveRename(acc.id)}
+                className="flex-1 rounded bg-[var(--accent)] py-1 text-[10px] font-semibold text-white disabled:opacity-50"
+              >
+                {savingLabel ? "Saving…" : "Save"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingId(null);
+                  setEditLabel("");
                 }}
-                onCancel={() => setLinkingId(null)}
-              />
-            );
-          })()}
-        </div>
-      )}
-    </aside>
+                className="rounded border border-[var(--border)] px-2 py-1 text-[10px]"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                onSelect(acc);
+                if (acc.status === "pending") setLinkingId(acc.id);
+              }}
+              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition ${
+                active
+                  ? "bg-[var(--accent)]/15 text-[var(--accent)] ring-1 ring-[var(--accent)]/40"
+                  : "hover:bg-[var(--background)]"
+              }`}
+            >
+              <HardDrive className="h-4 w-4 shrink-0" />
+              <span className="flex-1 truncate">{acc.label}</span>
+              {active && (
+                <span
+                  role="button"
+                  tabIndex={0}
+                  title="Rename"
+                  onClick={(e) => startRename(acc, e)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") startRename(acc, e as unknown as React.MouseEvent);
+                  }}
+                  className="rounded p-0.5 hover:bg-[var(--accent)]/20"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </span>
+              )}
+              {statusDot(acc.status)}
+            </button>
+            {acc.status === "error" && (
+              <div className="mt-1 px-2">
+                <p className="text-[10px] text-red-400">
+                  {acc.status_message ?? "Connection error"}
+                </p>
+                <button
+                  type="button"
+                  className="mt-1 text-[10px] font-medium text-[var(--accent)] hover:underline"
+                  onClick={async () => {
+                    try {
+                      await relinkTelegramAccount(acc.id);
+                      await load();
+                      onSelect(
+                        (await listTelegramAccounts()).accounts.find((a) => a.id === acc.id) ??
+                          acc
+                      );
+                      setLinkingId(acc.id);
+                    } catch (e) {
+                      setError(e instanceof Error ? e.message : "Relink failed");
+                    }
+                  }}
+                >
+                  Relink account
+                </button>
+              </div>
+            )}
+            {active && editingId !== acc.id && (
+              <div className="ml-9 mt-0.5 flex gap-3 text-[10px]">
+                <button
+                  type="button"
+                  onClick={(e) => startRename(acc, e)}
+                  className="text-[var(--accent)] hover:underline"
+                >
+                  Rename
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => handleDelete(acc.id, e)}
+                  className="text-red-400 hover:underline"
+                >
+                  Remove account
+                </button>
+              </div>
+            )}
+          </>
+        )
+      }
+      footer={
+        linkingId ? (
+          <div className="border-t border-[var(--border)] p-3">
+            {(() => {
+              const acc = accounts.find((a) => a.id === linkingId);
+              if (!acc || acc.status !== "pending") return null;
+              return (
+                <TelegramLinkWizard
+                  accountId={acc.id}
+                  accountLabel={acc.label}
+                  initialPhone={acc.phone ?? ""}
+                  onLinked={async () => {
+                    setLinkingId(null);
+                    const updated = await load();
+                    if (updated) onAccountsChange?.(updated);
+                  }}
+                  onCancel={() => setLinkingId(null)}
+                />
+              );
+            })()}
+          </div>
+        ) : undefined
+      }
+    />
   );
 }

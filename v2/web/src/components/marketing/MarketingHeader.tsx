@@ -1,24 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { HardDrive } from "lucide-react";
+import { SiteBrand, BRAND } from "@/components/SiteBrand";
 
-export const BRAND = "VaultGram";
+export { BRAND };
 
 type Props = {
   loggedIn?: boolean;
+  showDownloads?: boolean;
 };
 
-export function MarketingHeader({ loggedIn = false }: Props) {
+export function MarketingHeader({ loggedIn = false, showDownloads = false }: Props) {
   return (
     <header className="sticky top-0 z-50 border-b border-[var(--border)]/80 bg-[var(--background)]/80 backdrop-blur-md">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
-        <Link href="/" className="group flex items-center gap-2.5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[var(--accent)] to-cyan-400 text-white shadow-lg shadow-[var(--accent)]/25">
-            <HardDrive className="h-5 w-5" strokeWidth={2.2} />
-          </span>
-          <span className="text-lg font-bold tracking-tight">{BRAND}</span>
-        </Link>
+        <SiteBrand />
         <nav className="hidden items-center gap-8 text-sm text-[var(--muted)] sm:flex">
           <Link href="/#features" className="transition hover:text-[var(--foreground)]">
             Features
@@ -29,6 +25,11 @@ export function MarketingHeader({ loggedIn = false }: Props) {
           <Link href="/#how-it-works" className="transition hover:text-[var(--foreground)]">
             How it works
           </Link>
+          {showDownloads && (
+            <Link href="/#downloads" className="transition hover:text-[var(--foreground)]">
+              Apps
+            </Link>
+          )}
         </nav>
         <div className="flex items-center gap-2 sm:gap-3">
           {loggedIn ? (

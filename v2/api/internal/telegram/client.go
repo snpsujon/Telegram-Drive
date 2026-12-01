@@ -47,13 +47,14 @@ func RunLinked(
 	}
 
 	storage := NewLinkedStorage(accounts, accountID, key)
-	client := telegram.NewClient(apiID, acc.APIHash, telegram.Options{
-		SessionStorage: storage,
-	})
+	client, rec, err := newClient(apiID, acc.APIHash, storage)
+	if err != nil {
+		return err
+	}
 
 	unlock := withAccountLock(accountID)
 	defer unlock()
-	return runClient(ctx, client, 3*time.Minute, fn)
+	return runClient(ctx, client, rec, 3*time.Minute, fn)
 }
 
 // RunLinkedLong runs with a longer timeout for uploads/downloads.
@@ -78,25 +79,24 @@ func RunLinkedLong(
 	}
 
 	storage := NewLinkedStorage(accounts, accountID, key)
-	client := telegram.NewClient(apiID, acc.APIHash, telegram.Options{
-		SessionStorage: storage,
-	})
+	client, rec, err := newClient(apiID, acc.APIHash, storage)
+	if err != nil {
+		return err
+	}
 
 	unlock := withAccountLock(accountID)
 	defer unlock()
-	return runClient(ctx, client, 30*time.Minute, fn)
+	return runClient(ctx, client, rec, 30*time.Minute, fn)
 }
 
 func runClient(
 	ctx context.Context,
 	client *telegram.Client,
+	rec *connErrRecorder,
 	timeout time.Duration,
 	fn func(ctx context.Context, api *tg.Client) error,
 ) error {
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	return client.Run(runCtx, func(ctx context.Context) error {
+	return runWithConnectTimeout(ctx, client, rec, timeout, func(ctx context.Context) error {
 		return fn(ctx, client.API())
 	})
 }

@@ -20,3 +20,11 @@ func HashRefreshToken(plain string) string {
 	sum := sha256.Sum256([]byte(plain))
 	return hex.EncodeToString(sum[:])
 }
+
+func NewOpaqueToken() (plain string, hash string, err error) {
+	return NewRefreshToken()
+}
+
+func HashOpaqueToken(plain string) string {
+	return HashRefreshToken(plain)
+}

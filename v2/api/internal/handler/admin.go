@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -9,7 +10,10 @@ import (
 
 	"telegram-drive/v2/api/internal/auth"
 	"telegram-drive/v2/api/internal/billing"
+	"telegram-drive/v2/api/internal/mail"
+	"telegram-drive/v2/api/internal/oauth"
 	"telegram-drive/v2/api/internal/payment"
+	"telegram-drive/v2/api/internal/siteconfig"
 	"telegram-drive/v2/api/internal/store"
 
 	"github.com/go-chi/chi/v5"
@@ -19,14 +23,19 @@ import (
 const impersonationTTL = 30 * time.Minute
 
 type AdminHandler struct {
-	gateways *store.PaymentGatewayRepository
-	plans    *store.SubscriptionPlanRepository
-	users    *store.UserRepository
-	audit    *store.AdminAuditRepository
-	billing  *billing.Service
-	registry *payment.Registry
-	tokens   *auth.TokenService
-	encKey   []byte
+	gateways     *store.PaymentGatewayRepository
+	plans        *store.SubscriptionPlanRepository
+	users        *store.UserRepository
+	audit        *store.AdminAuditRepository
+	billing      *billing.Service
+	registry     *payment.Registry
+	tokens       *auth.TokenService
+	mailer       *mail.Service
+	google       *oauth.Google
+	site         *siteconfig.Service
+	settings     *store.SystemSettingsRepository
+	apiPublicURL string
+	encKey       []byte
 }
 
 func NewAdminHandler(
@@ -37,17 +46,27 @@ func NewAdminHandler(
 	billingSvc *billing.Service,
 	registry *payment.Registry,
 	tokens *auth.TokenService,
+	mailer *mail.Service,
+	google *oauth.Google,
+	site *siteconfig.Service,
+	settings *store.SystemSettingsRepository,
+	apiPublicURL string,
 	encKey []byte,
 ) *AdminHandler {
 	return &AdminHandler{
-		gateways: gateways,
-		plans:    plans,
-		users:    users,
-		audit:    audit,
-		billing:  billingSvc,
-		registry: registry,
-		tokens:   tokens,
-		encKey:   encKey,
+		gateways:     gateways,
+		plans:        plans,
+		users:        users,
+		audit:        audit,
+		billing:      billingSvc,
+		registry:     registry,
+		tokens:       tokens,
+		mailer:       mailer,
+		google:       google,
+		site:         site,
+		settings:     settings,
+		apiPublicURL: apiPublicURL,
+		encKey:       encKey,
 	}
 }
 
@@ -250,8 +269,9 @@ func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 		Search:  q.Get("search"),
 		Plan:    q.Get("plan"),
 		Status:  q.Get("status"),
-		Role:    q.Get("role"),
-		Page:    page,
+		Role:     q.Get("role"),
+		Verified: q.Get("verified"),
+		Page:     page,
 		PerPage: perPage,
 	})
 	if err != nil {
@@ -272,14 +292,30 @@ func (h *AdminHandler) GetUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":         user.ID.String(),
-		"email":      user.Email,
-		"plan":       user.Plan,
-		"role":       user.Role,
-		"suspended":  user.SuspendedAt != nil,
-		"created_at": user.CreatedAt,
-	})
+	writeJSON(w, http.StatusOK, adminUserView(user))
+}
+
+// adminUserView is the single-user payload returned by GET/PATCH /admin/users/{id}.
+func adminUserView(user *store.User) map[string]any {
+	return map[string]any{
+		"id":                          user.ID.String(),
+		"email":                       user.Email,
+		"plan":                        user.Plan,
+		"role":                        user.Role,
+		"suspended":                   user.SuspendedAt != nil,
+		"suspended_at":                user.SuspendedAt,
+		"email_verified":              user.EmailVerified(),
+		"email_verified_at":           user.EmailVerifiedAt,
+		"google_linked":               user.GoogleID != nil,
+		"has_password":                user.PasswordHash != "",
+		"totp_enabled":                user.TOTPEnabled,
+		"tg_account_limit_override":   user.TgAccountLimitOverride,
+		"bandwidth_gb_month_override": user.BandwidthGBMonthOverride,
+		"bytes_uploaded_month":        user.BytesUploadedMonth,
+		"bytes_downloaded_month":      user.BytesDownloadedMonth,
+		"usage_month":                 user.UsageMonth,
+		"created_at":                  user.CreatedAt,
+	}
 }
 
 func (h *AdminHandler) PatchUser(w http.ResponseWriter, r *http.Request) {
@@ -289,14 +325,65 @@ func (h *AdminHandler) PatchUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Plan            *string `json:"plan"`
-		Suspended       *bool   `json:"suspended"`
-		TgAccountLimit  *int    `json:"tg_account_limit"`
-		ClearTgLimit    *bool   `json:"clear_tg_account_limit"`
+		Plan              *string `json:"plan"`
+		Suspended         *bool   `json:"suspended"`
+		TgAccountLimit    *int    `json:"tg_account_limit"`
+		ClearTgLimit      *bool   `json:"clear_tg_account_limit"`
+		BandwidthGBMonth  *int    `json:"bandwidth_gb_month"`
+		ClearBandwidth    *bool   `json:"clear_bandwidth_gb_month"`
+		Email             *string `json:"email"`
+		EmailVerified     *bool   `json:"email_verified"`
+		Role              *string `json:"role"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json")
 		return
+	}
+	if body.Email != nil {
+		email := strings.ToLower(strings.TrimSpace(*body.Email))
+		if email == "" || !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n") {
+			writeError(w, http.StatusBadRequest, "invalid email address")
+			return
+		}
+		current, err := h.users.GetByID(r.Context(), id)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "user not found")
+			return
+		}
+		if current.Email != email {
+			if err := h.users.UpdateEmail(r.Context(), id, email); err != nil {
+				if errors.Is(err, store.ErrEmailTaken) {
+					writeError(w, http.StatusConflict, "email already registered")
+					return
+				}
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			_ = h.audit.Log(r.Context(), "user.email", &id, "api_key", map[string]any{"from": current.Email, "to": email})
+		}
+	}
+	if body.EmailVerified != nil {
+		if err := h.users.SetEmailVerifiedState(r.Context(), id, *body.EmailVerified); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		action := "user.email_unverify"
+		if *body.EmailVerified {
+			action = "user.email_verify"
+		}
+		_ = h.audit.Log(r.Context(), action, &id, "api_key", nil)
+	}
+	if body.Role != nil {
+		role := strings.ToLower(strings.TrimSpace(*body.Role))
+		if role != "user" && role != "admin" {
+			writeError(w, http.StatusBadRequest, "role must be user or admin")
+			return
+		}
+		if err := h.users.UpdateRole(r.Context(), id, role); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		_ = h.audit.Log(r.Context(), "user.role", &id, "api_key", map[string]any{"role": role})
 	}
 	if body.Plan != nil {
 		slug := strings.ToLower(strings.TrimSpace(*body.Plan))
@@ -339,17 +426,31 @@ func (h *AdminHandler) PatchUser(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = h.audit.Log(r.Context(), "user.tg_limit", &id, "api_key", map[string]any{"limit": limit})
 	}
+	if body.ClearBandwidth != nil && *body.ClearBandwidth {
+		if err := h.users.SetBandwidthGBMonthOverride(r.Context(), id, nil); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		_ = h.audit.Log(r.Context(), "user.bandwidth_clear", &id, "api_key", nil)
+	} else if body.BandwidthGBMonth != nil {
+		limit := *body.BandwidthGBMonth
+		if limit < 0 {
+			writeError(w, http.StatusBadRequest, "bandwidth_gb_month must be 0 (unlimited) or positive")
+			return
+		}
+		override := &limit
+		if err := h.users.SetBandwidthGBMonthOverride(r.Context(), id, override); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		_ = h.audit.Log(r.Context(), "user.bandwidth", &id, "api_key", map[string]any{"gb_month": limit})
+	}
 	user, err := h.users.GetByID(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":        user.ID.String(),
-		"email":     user.Email,
-		"plan":      user.Plan,
-		"suspended": user.SuspendedAt != nil,
-	})
+	writeJSON(w, http.StatusOK, adminUserView(user))
 }
 
 func (h *AdminHandler) ImpersonateUser(w http.ResponseWriter, r *http.Request) {

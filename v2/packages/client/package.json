@@ -1,0 +1,21 @@
+{
+  "name": "@tgdrive/client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./api": "./src/api.ts",
+    "./api-url": "./src/api-url.ts",
+    "./auth": "./src/auth.ts",
+    "./platform": "./src/platform.ts",
+    "./transfer": "./src/transfer.ts",
+    "./types": "./src/types.ts",
+    "./media": "./src/media.ts"
+  },
+  "typesVersions": {
+    "*": {
+      "*": ["./src/*"]
+    }
+  }
+}

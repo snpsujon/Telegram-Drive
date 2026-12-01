@@ -17,17 +17,21 @@ import (
 type BillingHandler struct {
 	gateways *store.PaymentGatewayRepository
 	plans    *store.SubscriptionPlanRepository
+	users    *store.UserRepository
 	billing  *billing.Service
 	registry *payment.Registry
+	encKey   []byte
 }
 
 func NewBillingHandler(
 	gateways *store.PaymentGatewayRepository,
 	plans *store.SubscriptionPlanRepository,
+	users *store.UserRepository,
 	billingSvc *billing.Service,
 	registry *payment.Registry,
+	encKey []byte,
 ) *BillingHandler {
-	return &BillingHandler{gateways: gateways, plans: plans, billing: billingSvc, registry: registry}
+	return &BillingHandler{gateways: gateways, plans: plans, users: users, billing: billingSvc, registry: registry, encKey: encKey}
 }
 
 func (h *BillingHandler) ListPlans(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +124,7 @@ func (h *BillingHandler) CreateCheckout(w http.ResponseWriter, r *http.Request) 
 		ExternalID:  result.ExternalID,
 		Status:      "pending",
 		CheckoutURL: result.CheckoutURL,
+		TranID:      tranID,
 	})
 
 	writeJSON(w, http.StatusOK, map[string]any{

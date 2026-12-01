@@ -1,0 +1,340 @@
+name: Desktop v2 build
+
+on:
+  workflow_dispatch:
+    inputs:
+      vite_api_url:
+        description: VITE_API_URL baked into the frontend build
+        required: false
+        default: http://localhost:8080
+      vite_web_url:
+        description: VITE_WEB_URL (privacy / OAuth fallback)
+        required: false
+        default: http://localhost:3000
+  push:
+    tags:
+      - "v2-desktop-v*"
+
+concurrency:
+  group: desktop-v2-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  create-release:
+    if: startsWith(github.ref, 'refs/tags/v2-desktop-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.create-release.outputs.result }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse version from tag
+        id: version
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#v2-desktop-v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Create draft release
+        id: create-release
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const tag = '${{ steps.version.outputs.tag }}';
+            const version = '${{ steps.version.outputs.version }}';
+            const prerelease = /beta|alpha|rc/i.test(version);
+            const { data } = await github.rest.repos.createRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              tag_name: tag,
+              name: `Telegram Drive Desktop v${version}`,
+              body: [
+                'Desktop v2 beta release.',
+                '',
+                '## Install',
+                'See [v2/desktop/INSTALL.md](https://github.com/' + context.repo.owner + '/' + context.repo.repo + '/blob/main/v2/desktop/INSTALL.md) for Windows (.exe), macOS (.dmg), and Linux (AppImage) instructions.',
+                '',
+                '## Configure API',
+                'Set your API URL in **Settings** after install, or use a build with `DESKTOP_VITE_API_URL` / `DESKTOP_VITE_WEB_URL` repo variables.',
+              ].join('\n'),
+              draft: true,
+              prerelease,
+            });
+            return data.id;
+
+  build:
+    needs: [create-release]
+    if: |
+      always() &&
+      (github.event_name == 'workflow_dispatch' ||
+        (needs.create-release.result == 'success' && needs.create-release.outputs.release_id != ''))
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: ""
+            rust_targets: ""
+            artifact_name: windows
+          - platform: ubuntu-22.04
+            args: ""
+            rust_targets: ""
+            artifact_name: linux
+            patch_appimage: true
+          - platform: macos-latest
+            args: "--target x86_64-apple-darwin"
+            rust_targets: x86_64-apple-darwin
+            artifact_name: macos-x64
+          - platform: macos-latest
+            args: "--target aarch64-apple-darwin"
+            rust_targets: aarch64-apple-darwin
+            artifact_name: macos-arm64
+
+    runs-on: ${{ matrix.platform }}
+    defaults:
+      run:
+        working-directory: v2/desktop
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: v2/desktop/package-lock.json
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: v2/desktop/src-tauri -> target
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libssl-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libfuse2
+
+      - name: Write build env
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            API_URL="${{ github.event.inputs.vite_api_url }}"
+            WEB_URL="${{ github.event.inputs.vite_web_url }}"
+          else
+            API_URL="${{ vars.DESKTOP_VITE_API_URL }}"
+            WEB_URL="${{ vars.DESKTOP_VITE_WEB_URL }}"
+          fi
+          if [ -z "$API_URL" ]; then
+            API_URL="https://api.yourdomain.com"
+          fi
+          if [ -z "$WEB_URL" ]; then
+            WEB_URL="https://app.yourdomain.com"
+          fi
+          {
+            echo "VITE_API_URL=$API_URL"
+            echo "VITE_WEB_URL=$WEB_URL"
+          } > .env
+          echo "Using VITE_API_URL=$API_URL"
+          echo "Using VITE_WEB_URL=$WEB_URL"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and upload (release tag)
+        if: startsWith(github.ref, 'refs/tags/v2-desktop-v')
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: v2/desktop
+          args: ${{ matrix.args }}
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          tagName: ${{ github.ref_name }}
+          releaseName: Telegram Drive Desktop v__VERSION__
+          releaseDraft: true
+          prerelease: true
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+
+      - name: Patch AppImage for cross-distro EGL compatibility
+        if: matrix.patch_appimage == true && startsWith(github.ref, 'refs/tags/v2-desktop-v')
+        run: bash scripts/patch-appimage.sh src-tauri/target/release/bundle/appimage
+
+      - name: Re-upload patched AppImage to release
+        if: matrix.patch_appimage == true && startsWith(github.ref, 'refs/tags/v2-desktop-v')
+        uses: actions/github-script@v7
+        env:
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const { owner, repo } = context.repo;
+            const releaseId = process.env.RELEASE_ID;
+            const dir = 'v2/desktop/src-tauri/target/release/bundle/appimage';
+            const files = fs.readdirSync(dir).filter((f) => f.endsWith('.AppImage'));
+            if (!files.length) {
+              core.warning('No AppImage to re-upload after patch');
+              return;
+            }
+            const filePath = path.join(dir, files[0]);
+            const name = files[0];
+            const assets = await github.rest.repos.listReleaseAssets({
+              owner, repo, release_id: releaseId, per_page: 100,
+            });
+            const existing = assets.data.find((a) => a.name === name);
+            if (existing) {
+              await github.rest.repos.deleteReleaseAsset({
+                owner, repo, asset_id: existing.id,
+              });
+            }
+            const data = fs.readFileSync(filePath);
+            await github.rest.repos.uploadReleaseAsset({
+              owner, repo, release_id: releaseId, name,
+              data,
+              headers: { 'content-type': 'application/octet-stream' },
+            });
+            core.notice(`Re-uploaded patched AppImage: ${name}`);
+
+      - name: Build (manual workflow)
+        if: github.event_name == 'workflow_dispatch'
+        run: npm run tauri build
+        env:
+          CI: true
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: Patch AppImage (manual Linux)
+        if: matrix.patch_appimage == true && github.event_name == 'workflow_dispatch'
+        run: bash scripts/patch-appimage.sh src-tauri/target/release/bundle/appimage
+
+      - name: Upload workflow artifacts (manual)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: telegram-drive-desktop-v2-${{ matrix.artifact_name }}
+          if-no-files-found: error
+          path: v2/desktop/src-tauri/target/release/bundle/
+
+  publish-updater-manifest:
+    needs: [create-release, build]
+    if: startsWith(github.ref, 'refs/tags/v2-desktop-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish latest-v2-desktop.json on rolling release
+        uses: actions/github-script@v7
+        env:
+          SOURCE_RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          SOURCE_TAG: ${{ github.ref_name }}
+        with:
+          script: |
+            const fs = require('fs');
+            const { owner, repo } = context.repo;
+            const rollingTag = 'v2-desktop-latest';
+            const manifestName = 'latest-v2-desktop.json';
+            const sourceReleaseId = process.env.SOURCE_RELEASE_ID;
+
+            const sourceAssets = await github.rest.repos.listReleaseAssets({
+              owner, repo, release_id: sourceReleaseId, per_page: 100,
+            });
+            const latestJson = sourceAssets.data.find((a) => a.name === 'latest.json');
+            if (!latestJson) {
+              core.setFailed('latest.json not found on source release — enable TAURI_SIGNING_PRIVATE_KEY for updater artifacts');
+              return;
+            }
+            const { data: fileData } = await github.request(
+              'GET /repos/{owner}/{repo}/releases/assets/{asset_id}',
+              {
+                owner, repo, asset_id: latestJson.id,
+                headers: { accept: 'application/octet-stream' },
+              },
+            );
+            let manifest = JSON.parse(Buffer.from(fileData).toString());
+
+            const releases = await github.rest.repos.listReleases({ owner, repo, per_page: 100 });
+            let rolling = releases.data.find((r) => r.tag_name === rollingTag);
+            if (!rolling) {
+              const { data } = await github.rest.repos.createRelease({
+                owner, repo,
+                tag_name: rollingTag,
+                name: 'Telegram Drive Desktop (latest updater channel)',
+                body: 'Rolling channel for Tauri updater manifest. Installers are on versioned `v2-desktop-v*` releases.',
+                draft: false,
+                prerelease: true,
+              });
+              rolling = data;
+            } else {
+              const rollingAssets = await github.rest.repos.listReleaseAssets({
+                owner, repo, release_id: rolling.id, per_page: 100,
+              });
+              const old = rollingAssets.data.find((a) => a.name === manifestName);
+              if (old) {
+                await github.rest.repos.deleteReleaseAsset({
+                  owner, repo, asset_id: old.id,
+                });
+              }
+            }
+
+            const tmp = require('os').tmpdir();
+            const tmpPath = require('path').join(tmp, manifestName);
+            fs.writeFileSync(tmpPath, JSON.stringify(manifest, null, 2));
+            const upload = fs.readFileSync(tmpPath);
+            await github.rest.repos.uploadReleaseAsset({
+              owner, repo, release_id: rolling.id, name: manifestName,
+              data: upload,
+              headers: { 'content-type': 'application/json' },
+            });
+            core.notice(`Published ${manifestName} to ${rollingTag} (from ${process.env.SOURCE_TAG})`);
+
+  publish-release:
+    needs: [create-release, build, publish-updater-manifest]
+    if: startsWith(github.ref, 'refs/tags/v2-desktop-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish GitHub release
+        uses: actions/github-script@v7
+        env:
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        with:
+          script: |
+            const version = '${{ github.ref_name }}'.replace(/^v2-desktop-v/, '');
+            const prerelease = /beta|alpha|rc/i.test(version);
+            await github.rest.repos.updateRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: process.env.RELEASE_ID,
+              draft: false,
+              prerelease,
+            });

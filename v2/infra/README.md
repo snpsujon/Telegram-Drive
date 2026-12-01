@@ -1,7 +1,11 @@
 # v2 — Local infrastructure
 
+**Full stack (API + web + Postgres + Redis):** from repo root see [../DOCKER.md](../DOCKER.md).
+
+**Infra only** (run API/web on the host):
+
 ```powershell
-cd v2/infra
+cd infra
 docker compose up -d
 ```
 

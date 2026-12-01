@@ -1,19 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Folder,
-  FolderUp,
-  HardDrive,
-  LayoutGrid,
-  List,
-  Plus,
-  RefreshCw,
-  Upload,
-  X,
-} from "lucide-react";
+import { Folder, HardDrive, Plus, Trash2 } from "lucide-react";
+import { DriveBrowserLayout } from "@tgdrive/ui/drive";
 import { applyUploadNames } from "@/lib/apply-upload-names";
-import { createDriveFolder, deleteDriveFile, listFiles, listFolders } from "@/lib/api";
+import { confirmDanger } from "@/lib/confirm-alert";
+import {
+  createDriveFolder,
+  deleteDriveFile,
+  deleteDriveFolder,
+  listFiles,
+  listFolders,
+} from "@/lib/api";
 import type { DriveFile, DriveFolder } from "@/lib/types";
 import { useFileDownload } from "@/hooks/useFileDownload";
 import { useFileUpload } from "@/hooks/useFileUpload";
@@ -24,6 +22,7 @@ import { DocumentViewer } from "./DocumentViewer";
 import { PdfViewer } from "./PdfViewer";
 import { PreviewModal } from "./PreviewModal";
 import { UploadQueue } from "./UploadQueue";
+import { DriveSearchMove } from "./DriveSearchMove";
 import {
   getDocumentViewKind,
   isImageFile,
@@ -78,9 +77,11 @@ export function DriveBrowser({
   } = useFileDownload(accountId);
 
   const [selectedFileIds, setSelectedFileIds] = useState<Set<number>>(new Set());
+  const [searchResults, setSearchResults] = useState<DriveFile[] | null>(null);
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [creatingFolder, setCreatingFolder] = useState(false);
+  const [deletingFolderId, setDeletingFolderId] = useState<number | null>(null);
 
   const loadFolders = useCallback(async () => {
     setFoldersLoading(true);
@@ -165,6 +166,31 @@ export function DriveBrowser({
     queueBulkDownload(files, activeFolderId);
   };
 
+  async function handleDeleteFolder(folder: DriveFolder) {
+    if (folder.id == null) return;
+    const ok = await confirmDanger({
+      title: `Delete "${folder.name}"?`,
+      html:
+        "This removes the <strong>Telegram channel</strong> and all files inside it.<br><br>This cannot be undone.",
+      confirmText: "Delete folder",
+    });
+    if (!ok) return;
+    setDeletingFolderId(folder.id);
+    setActionError(null);
+    try {
+      await deleteDriveFolder(accountId, folder.id);
+      if (activeFolderId === folder.id) {
+        setActiveFolderId(null);
+      }
+      await loadFolders();
+      await loadFiles();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Failed to delete folder");
+    } finally {
+      setDeletingFolderId(null);
+    }
+  }
+
   async function handleCreateFolder() {
     const name = newFolderName.trim();
     if (!name) return;
@@ -184,7 +210,12 @@ export function DriveBrowser({
   }
 
   const handleDelete = async (file: DriveFile) => {
-    if (!confirm(`Delete "${file.name}" from Telegram?`)) return;
+    const ok = await confirmDanger({
+      title: `Delete "${file.name}"?`,
+      text: "This file will be removed from Telegram.",
+      confirmText: "Delete file",
+    });
+    if (!ok) return;
     setActionError(null);
     try {
       await deleteDriveFile(accountId, file.id, activeFolderId);
@@ -243,198 +274,151 @@ export function DriveBrowser({
   const activeFolderName =
     folders.find((f) => f.id === activeFolderId)?.name ?? "Saved Messages";
 
-  return (
-    <>
-      <section
-        className={`flex min-h-0 flex-1 flex-col overflow-hidden ${
-          embedded ? "" : "mt-6 rounded-xl border border-[var(--border)]"
-        }`}
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={handleDrop}
-      >
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--card)] px-4 py-3">
-          <div>
-            <p className="text-xs text-[var(--muted)]">Browsing</p>
-            <p className="font-semibold">
-              {accountLabel} · {activeFolderName}
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
+  const displayFiles = searchResults ?? files;
+
+  const folderNavFooter = (
+    <div className="mt-2 border-t border-[var(--border)] pt-2">
+      {showNewFolder ? (
+        <div className="space-y-2 px-1">
+          <input
+            type="text"
+            autoFocus
+            value={newFolderName}
+            onChange={(e) => setNewFolderName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") handleCreateFolder();
+              if (e.key === "Escape") {
+                setShowNewFolder(false);
+                setNewFolderName("");
+              }
+            }}
+            placeholder="Folder name"
+            className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-sm"
+          />
+          <div className="flex gap-1">
             <button
               type="button"
-              onClick={handleManualUpload}
-              className="flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-sm font-semibold text-white hover:opacity-90"
+              disabled={creatingFolder || !newFolderName.trim()}
+              onClick={handleCreateFolder}
+              className="flex-1 rounded-lg bg-[var(--accent)] py-1.5 text-xs font-semibold text-white disabled:opacity-50"
             >
-              <Upload className="h-4 w-4" />
-              Upload files
-            </button>
-            <button
-              type="button"
-              onClick={handleFolderUpload}
-              className="flex items-center gap-1 rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm hover:bg-[var(--card)]"
-              title="Upload all files from a folder on your computer"
-            >
-              <FolderUp className="h-4 w-4" />
-              Upload folder
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("grid")}
-              className={`rounded p-2 ${viewMode === "grid" ? "bg-[var(--accent)]/20 text-[var(--accent)]" : "text-[var(--muted)]"}`}
-              title="Grid view"
-            >
-              <LayoutGrid className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("list")}
-              className={`rounded p-2 ${viewMode === "list" ? "bg-[var(--accent)]/20 text-[var(--accent)]" : "text-[var(--muted)]"}`}
-              title="List view"
-            >
-              <List className="h-4 w-4" />
+              {creatingFolder ? "Creating…" : "Create"}
             </button>
             <button
               type="button"
               onClick={() => {
-                loadFolders();
-                loadFiles();
+                setShowNewFolder(false);
+                setNewFolderName("");
               }}
-              className="rounded p-2 text-[var(--muted)] hover:bg-[var(--background)]"
-              title="Refresh"
+              className="rounded-lg border border-[var(--border)] px-2 py-1.5 text-xs"
             >
-              <RefreshCw className="h-4 w-4" />
+              Cancel
             </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded p-2 text-[var(--muted)] hover:bg-[var(--background)]"
-              title="Close"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        </header>
-
-        {actionError && (
-          <p className="border-b border-[var(--border)] bg-red-500/10 px-4 py-2 text-sm text-red-400">
-            {actionError}
-          </p>
-        )}
-
-        <div className="flex min-h-0 flex-1 bg-[var(--background)]">
-          <aside className="w-56 shrink-0 border-r border-[var(--border)] p-2">
-            {foldersLoading ? (
-              <p className="p-3 text-xs text-[var(--muted)]">Loading folders…</p>
-            ) : foldersError ? (
-              <p className="p-3 text-xs text-red-400">{foldersError}</p>
-            ) : (
-              <nav className="space-y-1">
-                {folders.map((folder) => {
-                  const id = folder.id;
-                  const active = activeFolderId === id;
-                  const Icon = id === null ? HardDrive : Folder;
-                  return (
-                    <button
-                      key={id ?? "saved"}
-                      type="button"
-                      onClick={() => setActiveFolderId(id)}
-                      className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition ${
-                        active
-                          ? "bg-[var(--accent)]/15 text-[var(--accent)]"
-                          : "text-[var(--foreground)] hover:bg-[var(--card)]"
-                      }`}
-                    >
-                      <Icon className="h-4 w-4 shrink-0" />
-                      <span className="truncate">{folder.name}</span>
-                    </button>
-                  );
-                })}
-              </nav>
-            )}
-            <div className="mt-2 border-t border-[var(--border)] pt-2">
-              {showNewFolder ? (
-                <div className="space-y-2 px-1">
-                  <input
-                    type="text"
-                    autoFocus
-                    value={newFolderName}
-                    onChange={(e) => setNewFolderName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") handleCreateFolder();
-                      if (e.key === "Escape") {
-                        setShowNewFolder(false);
-                        setNewFolderName("");
-                      }
-                    }}
-                    placeholder="Folder name"
-                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-sm"
-                  />
-                  <div className="flex gap-1">
-                    <button
-                      type="button"
-                      disabled={creatingFolder || !newFolderName.trim()}
-                      onClick={handleCreateFolder}
-                      className="flex-1 rounded-lg bg-[var(--accent)] py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-                    >
-                      {creatingFolder ? "Creating…" : "Create"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowNewFolder(false);
-                        setNewFolderName("");
-                      }}
-                      className="rounded-lg border border-[var(--border)] px-2 py-1.5 text-xs"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setShowNewFolder(true)}
-                  className="flex w-full items-center gap-2 rounded-lg border border-dashed border-[var(--border)] px-3 py-2 text-sm text-[var(--muted)] hover:border-[var(--accent)]/50 hover:text-[var(--foreground)]"
-                >
-                  <Plus className="h-4 w-4" />
-                  Create folder
-                </button>
-              )}
-            </div>
-          </aside>
-
-          <div className="flex min-h-0 flex-1 flex-col">
-            <FileExplorer
-              files={files}
-              loading={filesLoading}
-              error={filesError}
-              viewMode={viewMode}
-              accountId={accountId}
-              folderId={activeFolderId}
-              selectedIds={selectedFileIds}
-              onToggleSelect={toggleFileSelect}
-              onSelectAll={() => setSelectedFileIds(new Set(files.map((f) => f.id)))}
-              onClearSelection={() => setSelectedFileIds(new Set())}
-              onDownloadSelected={handleDownloadSelected}
-              onDownloadAll={handleDownloadAll}
-              onOpen={openFile}
-              onDownload={handleDownload}
-              onDelete={handleDelete}
-            />
           </div>
         </div>
-      </section>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setShowNewFolder(true)}
+          className="flex w-full items-center gap-2 rounded-lg border border-dashed border-[var(--border)] px-3 py-2 text-sm text-[var(--muted)] hover:border-[var(--accent)]/50 hover:text-[var(--foreground)]"
+        >
+          <Plus className="h-4 w-4" />
+          Create folder
+        </button>
+      )}
+    </div>
+  );
 
-      <UploadQueue
-        items={uploadQueue}
-        onClearFinished={clearUploadFinished}
-        onCancelAll={cancelUploads}
-      />
-      <DownloadQueue
-        items={downloadQueue}
-        onClearFinished={clearDownloadFinished}
-        onCancelAll={cancelDownloads}
-      />
+  return (
+    <>
+      <DriveBrowserLayout
+        embedded={embedded}
+        accountLabel={accountLabel}
+        activeFolderName={activeFolderName}
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
+        onUploadFiles={handleManualUpload}
+        onUploadFolder={handleFolderUpload}
+        onRefresh={() => {
+          loadFolders();
+          loadFiles();
+        }}
+        onClose={onClose}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={handleDrop}
+        banners={
+          actionError ? (
+            <p className="border-b border-[var(--border)] bg-red-500/10 px-4 py-2 text-sm text-red-400">
+              {actionError}
+            </p>
+          ) : null
+        }
+        searchMove={
+          <DriveSearchMove
+            accountId={accountId}
+            activeFolderId={activeFolderId}
+            folders={folders}
+            selectedIds={selectedFileIds}
+            files={displayFiles}
+            onSearchResults={setSearchResults}
+            onMoved={() => {
+              setSearchResults(null);
+              loadFiles();
+            }}
+          />
+        }
+        folders={folders}
+        activeFolderId={activeFolderId}
+        foldersLoading={foldersLoading}
+        foldersError={foldersError}
+        onSelectFolder={setActiveFolderId}
+        renderFolderTrailing={(folder, _active) =>
+          folder.id !== null ? (
+            <button
+              type="button"
+              title="Delete folder"
+              disabled={deletingFolderId === folder.id}
+              onClick={() => void handleDeleteFolder(folder)}
+              className="rounded p-1.5 text-[var(--muted)] opacity-0 transition hover:bg-red-500/15 hover:text-red-400 group-hover:opacity-100 disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          ) : null
+        }
+        folderNavFooter={folderNavFooter}
+        footer={
+          <>
+            <UploadQueue
+              items={uploadQueue}
+              onClearFinished={clearUploadFinished}
+              onCancelAll={cancelUploads}
+            />
+            <DownloadQueue
+              items={downloadQueue}
+              onClearFinished={clearDownloadFinished}
+              onCancelAll={cancelDownloads}
+            />
+          </>
+        }
+      >
+        <FileExplorer
+          files={displayFiles}
+          loading={filesLoading}
+          error={filesError}
+          viewMode={viewMode}
+          accountId={accountId}
+          folderId={activeFolderId}
+          selectedIds={selectedFileIds}
+          onToggleSelect={toggleFileSelect}
+          onSelectAll={() => setSelectedFileIds(new Set(files.map((f) => f.id)))}
+          onClearSelection={() => setSelectedFileIds(new Set())}
+          onDownloadSelected={handleDownloadSelected}
+          onDownloadAll={handleDownloadAll}
+          onOpen={openFile}
+          onDownload={handleDownload}
+          onDelete={handleDelete}
+        />
+      </DriveBrowserLayout>
 
       {previewFile && (
         <PreviewModal

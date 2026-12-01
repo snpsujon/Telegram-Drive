@@ -72,11 +72,17 @@ func (s *DriveService) ScanFolders(ctx context.Context, userID, accountID uuid.U
 				continue
 			}
 
+			if err := ThrottleRPC(ctx); err != nil {
+				return err
+			}
 			about, err := channelAbout(ctx, api, ch.channelID, ch.accessHash)
 			if err != nil {
+				if IsFloodWait(err) {
+					return err
+				}
 				continue
 			}
-			if strings.Contains(about, "[telegram-drive-folder]") {
+			if strings.Contains(about, folderAboutMarker) {
 				id := ch.channelID
 				folders = append(folders, Folder{ID: &id, Name: title, ParentID: nil})
 			}
@@ -128,12 +134,14 @@ func loadChannelPeers(ctx context.Context, api *tg.Client) ([]channelPeer, error
 	var offsetPeer tg.InputPeerClass = &tg.InputPeerEmpty{}
 
 	for {
-		res, err := api.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
-			OffsetDate: offsetDate,
-			OffsetID:   offsetID,
-			OffsetPeer: offsetPeer,
-			Limit:      100,
-			Hash:       0,
+		res, err := InvokeResult(ctx, func() (tg.MessagesDialogsClass, error) {
+			return api.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
+				OffsetDate: offsetDate,
+				OffsetID:   offsetID,
+				OffsetPeer: offsetPeer,
+				Limit:      100,
+				Hash:       0,
+			})
 		})
 		if err != nil {
 			return nil, err
@@ -223,9 +231,11 @@ func dialogOffsetPeer(peer tg.PeerClass, chats map[int64]*tg.Channel) tg.InputPe
 }
 
 func channelAbout(ctx context.Context, api *tg.Client, channelID, accessHash int64) (string, error) {
-	full, err := api.ChannelsGetFullChannel(ctx, &tg.InputChannel{
-		ChannelID:  channelID,
-		AccessHash: accessHash,
+	full, err := InvokeResult(ctx, func() (*tg.MessagesChatFull, error) {
+		return api.ChannelsGetFullChannel(ctx, &tg.InputChannel{
+			ChannelID:  channelID,
+			AccessHash: accessHash,
+		})
 	})
 	if err != nil {
 		return "", err
@@ -245,14 +255,9 @@ func cleanTDTitle(title string) string {
 	return strings.TrimSpace(s)
 }
 
-func resolveInputPeer(ctx context.Context, api *tg.Client, folderID *int64) (tg.InputPeerClass, error) {
+func resolveInputPeerWithPeers(folderID *int64, peers []channelPeer) (tg.InputPeerClass, error) {
 	if folderID == nil {
 		return &tg.InputPeerSelf{}, nil
-	}
-
-	peers, err := loadChannelPeers(ctx, api)
-	if err != nil {
-		return nil, err
 	}
 	for _, ch := range peers {
 		if ch.channelID == *folderID {
@@ -265,6 +270,17 @@ func resolveInputPeer(ctx context.Context, api *tg.Client, folderID *int64) (tg.
 	return nil, fmt.Errorf("folder %d not found", *folderID)
 }
 
+func resolveInputPeer(ctx context.Context, api *tg.Client, folderID *int64) (tg.InputPeerClass, error) {
+	if folderID == nil {
+		return &tg.InputPeerSelf{}, nil
+	}
+	peers, err := loadChannelPeers(ctx, api)
+	if err != nil {
+		return nil, err
+	}
+	return resolveInputPeerWithPeers(folderID, peers)
+}
+
 type historyBatch struct {
 	messages      []*tg.Message
 	hasMore       bool
@@ -272,15 +288,17 @@ type historyBatch struct {
 }
 
 func fetchMessageBatch(ctx context.Context, api *tg.Client, peer tg.InputPeerClass, offsetID int) (historyBatch, error) {
-	res, err := api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
-		Peer:       peer,
-		OffsetID:   offsetID,
-		OffsetDate: 0,
-		AddOffset:  0,
-		Limit:      100,
-		MaxID:      0,
-		MinID:      0,
-		Hash:       0,
+	res, err := InvokeResult(ctx, func() (tg.MessagesMessagesClass, error) {
+		return api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
+			Peer:       peer,
+			OffsetID:   offsetID,
+			OffsetDate: 0,
+			AddOffset:  0,
+			Limit:      100,
+			MaxID:      0,
+			MinID:      0,
+			Hash:       0,
+		})
 	})
 	if err != nil {
 		return historyBatch{}, err
